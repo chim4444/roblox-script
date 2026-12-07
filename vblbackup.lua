@@ -21,36 +21,258 @@ local PG = LP:WaitForChild("PlayerGui")
 if PG:FindFirstChild("JOSSEPOPSIER") then
 	PG.JOSSEPOPSIER:Destroy()
 end
-if PG:FindFirstChild("NoicRoChessStandalone") then
-	-- leave other UIs alone
-end
 
 -- ===================== STATES =====================
 local hitboxEnabled = false
-local hitboxSize = 2.75
+local hitboxSize    = 2.75
 local hitboxVisible = true
-local hitboxConn = nil
+local hitboxConn    = nil
 
 local maxServeEnabled = false
 local maxSpikeEnabled = false
-local maxSpikeCharge = 0.95
-local maxHook = nil
+local maxSpikeCharge  = 0.95
+local maxHook         = nil
 
-local shiftlockEnabled = false
-local asyncDesyncEnabled = false
-local desyncDuration = 0.15
-local lastDesync = 0
-local desyncConn = nil
+local shiftlockEnabled    = false
+local asyncDesyncEnabled  = false
+local desyncDuration      = 0.15
+local lastDesync          = 0
+local desyncConn          = nil
 
 local espEnabled = false
-local espBeams = {}
+local espBeams   = {}
 
 local facingUntil = 0
-local faceTime = 0.05
-local facingConn = nil
+local faceTime    = 0.05
+local facingConn  = nil
 
 local silentSpikeEnabled = false
-local silentSpikeGui = nil
+local silentSpikeGui     = nil
+
+-- ===================== CHANGER STATES =====================
+
+local function scanFolder(root, filterFn)
+	local out = {}
+	if not root then return out end
+	for _, v in ipairs(root:GetChildren()) do
+		if filterFn(v) then table.insert(out, v.Name) end
+	end
+	table.sort(out)
+	return out
+end
+
+-- ---- ball changer ----
+local ballEnabled   = false
+local ballSkin      = "ClassicBall"
+local ballOriginals = {}
+local ballClones    = {}
+
+local function ballAssetFolder()
+	local a = ReplicatedStorage:FindFirstChild("Assets")
+	return a and a:FindFirstChild("Ball")
+end
+
+local function getBallList()
+	local f = ballAssetFolder()
+	if not f then return {"ClassicBall"} end
+	local list = scanFolder(f, function(v) return v:IsA("Model") or v:IsA("Folder") end)
+	return #list > 0 and list or {"ClassicBall"}
+end
+
+local function removeBallSkin(model)
+	local c = ballClones[model]
+	if c then c:Destroy(); ballClones[model] = nil end
+	local orig = ballOriginals[model]
+	if orig then
+		for part, data in pairs(orig) do
+			if part.Parent then pcall(function() part[data.field] = data.value end) end
+		end
+		ballOriginals[model] = nil
+	end
+end
+
+local function applyBallSkin(model)
+	local folder = ballAssetFolder()
+	if not folder then return end
+	local skinChild = folder:FindFirstChild(ballSkin)
+	if not skinChild then return end
+	removeBallSkin(model)
+	local base = model.PrimaryPart or model:FindFirstChildWhichIsA("BasePart", true)
+	if not base then return end
+	local origData = {}
+	for _, d in ipairs(model:GetDescendants()) do
+		if d:IsA("BasePart") then
+			origData[d] = {field="Transparency", value=d.Transparency}; d.Transparency = 1
+		elseif d:IsA("Decal") or d:IsA("Texture") then
+			origData[d] = {field="Transparency", value=d.Transparency}; d.Transparency = 1
+		elseif d:IsA("Trail") or d:IsA("ParticleEmitter") or d:IsA("Beam") then
+			origData[d] = {field="Enabled", value=d.Enabled}; d.Enabled = false
+		end
+	end
+	ballOriginals[model] = origData
+	local clone = skinChild:Clone(); clone.Name = "_JOSS_BALL_SKIN"
+	local parts = {}
+	if clone:IsA("BasePart") then parts[#parts+1] = clone end
+	for _, d in ipairs(clone:GetDescendants()) do
+		if d:IsA("BasePart") then parts[#parts+1] = d end
+	end
+	local pivot = (clone:IsA("Model") and clone.PrimaryPart) or parts[1]
+	if pivot then
+		local offset = clone:GetPivot():ToObjectSpace(pivot.CFrame)
+		clone:PivotTo(base.CFrame * offset:Inverse())
+	else
+		clone:PivotTo(base.CFrame)
+	end
+	for _, p in ipairs(parts) do
+		p.Anchored=false; p.CanCollide=false; p.CanQuery=false; p.CanTouch=false; p.Massless=true
+		local wc = Instance.new("WeldConstraint"); wc.Part0=base; wc.Part1=p; wc.Parent=p
+	end
+	clone.Parent = model; ballClones[model] = clone
+end
+
+local function refreshAllBalls()
+	for _, obj in ipairs(Workspace:GetChildren()) do
+		if obj:IsA("Model") and obj.Name:match("^CLIENT_BALL_") then
+			if ballEnabled then applyBallSkin(obj) else removeBallSkin(obj) end
+		end
+	end
+end
+
+Workspace.ChildAdded:Connect(function(child)
+	if ballEnabled and child:IsA("Model") and child.Name:match("^CLIENT_BALL_") then
+		task.wait(0.15)
+		if ballEnabled then applyBallSkin(child) end
+	end
+end)
+
+-- ---- player card changer ----
+local cardEnabled  = false
+local cardSkin     = "UltimateChampionPlayerCard"
+local cardFiredFor = nil
+local cardConn     = nil
+
+local function getCardList()
+	local ents = ReplicatedStorage:FindFirstChild("Content")
+	ents = ents and ents:FindFirstChild("Item")
+	ents = ents and ents:FindFirstChild("Entities")
+	if not ents then return {"UltimateChampionPlayerCard","ContentCreatorPlayerCard","ProPlayerCard"} end
+	local list = scanFolder(ents, function(v)
+		return v:IsA("ModuleScript") and (v.Name:match("Card") or v.Name:match("PlayerCard"))
+	end)
+	return #list > 0 and list or {"UltimateChampionPlayerCard"}
+end
+
+local function fireCard()
+	if not firesignal then return end
+	local ok, svc = pcall(function()
+		return ReplicatedStorage.Packages
+			._Index["sleitnick_knit@1.7.0"].knit
+			.Services.PlayerCardService.RE.OnFlashCard
+	end)
+	if not ok or not svc then return end
+	firesignal(svc.OnClientEvent, {
+		PlayerCardItemId = cardSkin,
+		Context = {Custom={}, PlacementId="ScoredPoint"},
+		Player = LP,
+	})
+end
+
+local function setupCardHook()
+	if cardConn then return end
+	local gui = LP.PlayerGui:FindFirstChild("Interface")
+	local persistent = gui and gui:FindFirstChild("Persistent")
+	if not persistent then return end
+	cardConn = persistent.ChildAdded:Connect(function(child)
+		if child.Name ~= "FlashPlayerCardFrame" then return end
+		task.wait(0.1)
+		if not cardEnabled then return end
+		local uname = child:FindFirstChild("Username", true)
+		if not uname or not uname:IsA("TextLabel") then return end
+		if not string.upper(uname.Text):find(string.upper(LP.Name), 1, true) then return end
+		if cardFiredFor == child then return end
+		cardFiredFor = child; child:Destroy()
+		task.wait(0.1); fireCard()
+	end)
+end
+
+local function teardownCardHook()
+	if cardConn then cardConn:Disconnect(); cardConn = nil end
+	cardFiredFor = nil
+end
+
+-- ---- score effect changer ----
+local effectEnabled   = false
+local effectSkin      = "SupernovaScoreEffect"
+local effectTriggered = false
+local effectShowing   = false
+local effectConns     = {}
+
+local function getEffectList()
+	local assets = ReplicatedStorage:FindFirstChild("Assets")
+	local se = assets and assets:FindFirstChild("ScoreEffect")
+	local list = se and scanFolder(se, function(v) return v:IsA("ModuleScript") end) or {}
+	local eff = assets and assets:FindFirstChild("Effects")
+	if eff then
+		for _, name in ipairs({"GroundHit1","GroundHit2","SupernovaScoreEffect"}) do
+			if eff:FindFirstChild(name) then
+				local found = false
+				for _, e in ipairs(list) do if e == name then found=true; break end end
+				if not found then table.insert(list, name) end
+			end
+		end
+	end
+	if #list == 0 then list = {"SupernovaScoreEffect","GroundHit1","GroundHit2"} end
+	table.sort(list); return list
+end
+
+local function fireHitEffect(pos)
+	if not firesignal or effectShowing or not effectTriggered then return end
+	effectShowing = true
+	local ok, HitGround = pcall(function()
+		return ReplicatedStorage.Packages._Index["sleitnick_knit@1.7.0"].knit
+			.Services.BallService.RE.HitGround
+	end)
+	if not ok or not HitGround then effectShowing=false; return end
+	local skinName = effectSkin; local useStrong = true
+	if skinName == "GroundHit1" then skinName=nil; useStrong=false
+	elseif skinName == "GroundHit2" then skinName=nil; useStrong=true end
+	local char = Workspace:FindFirstChild(LP.Name)
+	firesignal(HitGround.OnClientEvent, pos, useStrong, false, 5, skinName, char, Vector3.new(0,1,0))
+	task.wait(0.5); effectShowing=false; effectTriggered=false
+end
+
+local function setupEffectHook()
+	for _, c in ipairs(effectConns) do c:Disconnect() end; effectConns = {}
+	local ok, HitGround = pcall(function()
+		return ReplicatedStorage.Packages._Index["sleitnick_knit@1.7.0"].knit
+			.Services.BallService.RE.HitGround
+	end)
+	if ok and HitGround then
+		effectConns[#effectConns+1] = HitGround.OnClientEvent:Connect(function(...)
+			local args = {...}
+			for _, v in pairs(args) do
+				if tostring(v) == LP.Name then effectTriggered=true; break end
+			end
+		end)
+	end
+	effectConns[#effectConns+1] = Workspace.ChildAdded:Connect(function(child)
+		if child.Name == "HitIndicator" and child:IsA("BasePart")
+			and child.Color == Color3.fromRGB(0,255,0) and effectEnabled then
+			fireHitEffect(child.Position)
+		end
+	end)
+	effectConns[#effectConns+1] = Workspace.DescendantAdded:Connect(function(d)
+		if d.Name == "HitIndicator" and d:IsA("BasePart")
+			and d.Color == Color3.fromRGB(0,255,0) and effectEnabled then
+			fireHitEffect(d.Position)
+		end
+	end)
+end
+
+local function teardownEffectHook()
+	for _, c in ipairs(effectConns) do c:Disconnect() end; effectConns = {}
+	effectTriggered=false; effectShowing=false
+end
 
 -- ===================== SILENT SPIKE =====================
 local function getBallId()
@@ -66,102 +288,72 @@ end
 local function doSilentSpike()
 	local ballId = getBallId()
 	if not ballId then return end
-
 	local look = Camera.CFrame.LookVector
 	local lx, lz = look.X, look.Z
 	local mag = math.sqrt(lx*lx + lz*lz)
-	if mag > 0.001 then
-		lx, lz = lx / mag, lz / mag
-	else
-		lx, lz = 0, -1
-	end
-
+	if mag > 0.001 then lx,lz = lx/mag,lz/mag else lx,lz = 0,-1 end
 	local Interact = ReplicatedStorage.Packages._Index["sleitnick_knit@1.7.0"].knit.Services.BallService.RF.Interact
-
 	pcall(function()
 		Interact:InvokeServer({
-			Charge = 1,
-			Move = "Spike",
-			SpecialCharge = 0,
-			TiltDirection = Vector3.yAxis,
-			LookVector = vector.create(lx, 0, lz),
-			MoveDirection = vector.zero,
-			ClientCanRunSpecial = false,
-			From = "Client",
-			Timestamp = workspace:GetServerTimeNow(),
-			BallId = ballId,
-			CustomClient = {}
+			Charge=1, Move="Spike", SpecialCharge=0,
+			TiltDirection=Vector3.yAxis,
+			LookVector=vector.create(lx,0,lz),
+			MoveDirection=vector.zero,
+			ClientCanRunSpecial=false, From="Client",
+			Timestamp=workspace:GetServerTimeNow(),
+			BallId=ballId, CustomClient={}
 		})
 	end)
 end
 
 local function createSilentSpikeButton()
 	if silentSpikeGui then silentSpikeGui:Destroy() end
-
 	silentSpikeGui = Instance.new("ScreenGui")
 	silentSpikeGui.Name = "SilentSpikeBtn"
 	silentSpikeGui.ResetOnSpawn = false
 	silentSpikeGui.Parent = PG
-
 	local MainBtn = Instance.new("Frame")
-	MainBtn.Size = UDim2.new(0, 150, 0, 48)
-	MainBtn.Position = UDim2.new(0.5, -75, 0.75, 0)
-	MainBtn.BackgroundColor3 = Color3.fromRGB(200, 40, 70)
+	MainBtn.Size = UDim2.new(0,150,0,48)
+	MainBtn.Position = UDim2.new(0.5,-75,0.75,0)
+	MainBtn.BackgroundColor3 = Color3.fromRGB(200,40,70)
 	MainBtn.BorderSizePixel = 0
 	MainBtn.Active = true
 	MainBtn.Parent = silentSpikeGui
-	Instance.new("UICorner", MainBtn).CornerRadius = UDim.new(0, 10)
-
+	Instance.new("UICorner", MainBtn).CornerRadius = UDim.new(0,10)
 	local Btn = Instance.new("TextButton")
-	Btn.Size = UDim2.new(1, 0, 1, 0)
+	Btn.Size = UDim2.new(1,0,1,0)
 	Btn.BackgroundTransparency = 1
 	Btn.Text = "SPIKE BALL"
-	Btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	Btn.TextColor3 = Color3.fromRGB(255,255,255)
 	Btn.Font = Enum.Font.GothamBold
 	Btn.TextSize = 16
 	Btn.Parent = MainBtn
-
 	Btn.MouseButton1Click:Connect(doSilentSpike)
-
-	local dragging = false
-	local dragInput, dragStart, startPos
-
+	local dragging=false; local dragInput,dragStart,startPos
 	local function update(input)
 		local delta = input.Position - dragStart
-		MainBtn.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+		MainBtn.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset+delta.X, startPos.Y.Scale, startPos.Y.Offset+delta.Y)
 	end
-
 	MainBtn.InputBegan:Connect(function(input)
 		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-			dragging = true
-			dragStart = input.Position
-			startPos = MainBtn.Position
+			dragging=true; dragStart=input.Position; startPos=MainBtn.Position
 			input.Changed:Connect(function()
-				if input.UserInputState == Enum.UserInputState.End then
-					dragging = false
-				end
+				if input.UserInputState == Enum.UserInputState.End then dragging=false end
 			end)
 		end
 	end)
-
 	MainBtn.InputChanged:Connect(function(input)
 		if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
-			dragInput = input
+			dragInput=input
 		end
 	end)
-
 	UserInputService.InputChanged:Connect(function(input)
-		if input == dragInput and dragging then
-			update(input)
-		end
+		if input == dragInput and dragging then update(input) end
 	end)
 end
 
 local function destroySilentSpikeButton()
-	if silentSpikeGui then
-		silentSpikeGui:Destroy()
-		silentSpikeGui = nil
-	end
+	if silentSpikeGui then silentSpikeGui:Destroy(); silentSpikeGui=nil end
 end
 
 -- ===================== FEATURES =====================
@@ -174,22 +366,16 @@ local function updateHitboxes(scale)
 					local base = model:FindFirstChildWhichIsA("BasePart", true)
 					if base then
 						ball = Instance.new("Part")
-						ball.Name = "Ball.001"
-						ball.Shape = Enum.PartType.Ball
-						ball.Size = Vector3.new(2, 2, 2) * scale
-						ball.CFrame = base.CFrame
-						ball.Anchored = true
-						ball.CanCollide = false
-						ball.Material = Enum.Material.Plastic
-						ball.Color = Color3.fromRGB(80, 255, 120)
-						ball.Parent = model
+						ball.Name="Ball.001"; ball.Shape=Enum.PartType.Ball
+						ball.Size=Vector3.new(2,2,2)*scale
+						ball.CFrame=base.CFrame; ball.Anchored=true
+						ball.CanCollide=false; ball.Material=Enum.Material.Plastic
+						ball.Color=Color3.fromRGB(80,255,120); ball.Parent=model
 					end
 				else
-					ball.Size = Vector3.new(2, 2, 2) * scale
+					ball.Size = Vector3.new(2,2,2)*scale
 				end
-				if ball then
-					ball.Transparency = hitboxVisible and 0.85 or 1
-				end
+				if ball then ball.Transparency = hitboxVisible and 0.85 or 1 end
 			else
 				if ball then ball:Destroy() end
 			end
@@ -210,10 +396,7 @@ local function toggleHitbox(state)
 		end
 		updateHitboxes(hitboxSize)
 	else
-		if hitboxConn then
-			hitboxConn:Disconnect()
-			hitboxConn = nil
-		end
+		if hitboxConn then hitboxConn:Disconnect(); hitboxConn=nil end
 		for _, model in ipairs(Workspace:GetChildren()) do
 			if model:IsA("Model") and model.Name:match("^CLIENT_BALL_") then
 				local b = model:FindFirstChild("Ball.001")
@@ -223,24 +406,18 @@ local function toggleHitbox(state)
 	end
 end
 
--- ===================== MAX SERVE + AUTO TSH MAX SPIKE =====================
+-- ===================== MAX SERVE / SPIKE =====================
 local function setupMaxHook()
 	if maxHook then return end
-
 	maxHook = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
 		local method = getnamecallmethod()
 		local args = {...}
-
 		if method == "InvokeServer" then
 			local name = tostring(self.Name)
-
 			if maxServeEnabled and name == "Serve" then
-				if typeof(args[2]) == "number" then
-					args[2] = 999
-				end
+				if typeof(args[2]) == "number" then args[2] = 999 end
 				return maxHook(self, unpack(args))
 			end
-
 			if maxSpikeEnabled and name == "Interact" then
 				if typeof(args[1]) == "table" then
 					local data = args[1]
@@ -252,67 +429,48 @@ local function setupMaxHook()
 				return maxHook(self, unpack(args))
 			end
 		end
-
 		return maxHook(self, ...)
 	end))
 end
 
-local function setMaxServe(state)
-	maxServeEnabled = state
-	if state then setupMaxHook() end
-end
-
-local function setMaxSpike(state)
-	maxSpikeEnabled = state
-	if state then setupMaxHook() end
-end
+local function setMaxServe(state) maxServeEnabled=state; if state then setupMaxHook() end end
+local function setMaxSpike(state) maxSpikeEnabled=state; if state then setupMaxHook() end end
 
 -- ===================== DESYNC =====================
 local function applyDesync(state)
-	pcall(function()
-		setfflag("PhysicsSenderMaxBandwidthBps", state and "1" or "999999")
-	end)
+	pcall(function() setfflag("PhysicsSenderMaxBandwidthBps", state and "1" or "999999") end)
 end
 
 local function onJump()
 	if not asyncDesyncEnabled then return end
 	local now = tick()
 	if now - lastDesync < 0.40 then return end
-	lastDesync = now
-	applyDesync(true)
-	task.delay(desyncDuration, function()
-		applyDesync(false)
-	end)
+	lastDesync = now; applyDesync(true)
+	task.delay(desyncDuration, function() applyDesync(false) end)
 end
 
 local function setupDesync(char)
 	if desyncConn then desyncConn:Disconnect() end
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
-	if hum then
-		desyncConn = hum.Jumping:Connect(onJump)
-	end
+	if hum then desyncConn = hum.Jumping:Connect(onJump) end
 end
 
--- ===================== IMPROVED AUTO SHIFTLOCK =====================
+-- ===================== SHIFTLOCK =====================
 local function setupShiftlock(char)
 	if facingConn then facingConn:Disconnect() end
-
 	local hum = char:WaitForChild("Humanoid", 3)
 	local root = char:WaitForChild("HumanoidRootPart", 3)
 	if not hum or not root then return end
-
 	facingConn = RunService.RenderStepped:Connect(function()
 		if not shiftlockEnabled or not root.Parent then return end
-
 		if tick() < facingUntil then
 			local look = Camera.CFrame.LookVector
-			local flat = Vector3.new(look.X, 0, look.Z)
+			local flat = Vector3.new(look.X,0,look.Z)
 			if flat.Magnitude > 0.05 then
 				root.CFrame = CFrame.new(root.Position, root.Position + flat.Unit)
 			end
 		end
 	end)
-
 	hum.StateChanged:Connect(function(_, new)
 		if shiftlockEnabled and (new == Enum.HumanoidStateType.Jumping or new == Enum.HumanoidStateType.Freefall) then
 			facingUntil = tick() + faceTime
@@ -323,19 +481,14 @@ end
 -- ===================== DIRECTION ESP =====================
 local function getTiltAmount(root, hum)
 	if not root or not hum then return 0 end
-
 	local moveDir = hum.MoveDirection
 	if moveDir.Magnitude < 0.1 then return 0 end
-
 	local look = root.CFrame.LookVector
-	local flatLook = Vector3.new(look.X, 0, look.Z)
+	local flatLook = Vector3.new(look.X,0,look.Z)
 	if flatLook.Magnitude < 0.1 then return 0 end
 	flatLook = flatLook.Unit
-
-	local right = Vector3.new(flatLook.Z, 0, -flatLook.X)
-	local sideAmount = moveDir:Dot(right)
-
-	return math.clamp(sideAmount * 1.6, -1, 1)
+	local right = Vector3.new(flatLook.Z,0,-flatLook.X)
+	return math.clamp(moveDir:Dot(right)*1.6, -1, 1)
 end
 
 local function clearESP()
@@ -351,7 +504,6 @@ end
 
 RunService.RenderStepped:Connect(function()
 	if not espEnabled then return end
-
 	for _, player in ipairs(Players:GetPlayers()) do
 		if player.Team == LP.Team then
 			if espBeams[player] then
@@ -364,73 +516,44 @@ RunService.RenderStepped:Connect(function()
 			end
 			continue
 		end
-
 		local char = player.Character
 		if char then
 			local hum = char:FindFirstChildOfClass("Humanoid")
 			local root = char:FindFirstChild("HumanoidRootPart") or char:FindFirstChild("UpperTorso")
-
 			if hum and hum.Health > 0 and root then
 				local data = espBeams[player]
-
 				if not data then
-					local a0 = Instance.new("Attachment")
-					a0.Parent = Workspace.Terrain
-					local a1 = Instance.new("Attachment")
-					a1.Parent = Workspace.Terrain
-
+					local a0 = Instance.new("Attachment"); a0.Parent = Workspace.Terrain
+					local a1 = Instance.new("Attachment"); a1.Parent = Workspace.Terrain
 					local beam = Instance.new("Beam")
-					beam.Attachment0 = a0
-					beam.Attachment1 = a1
-					beam.Width0 = 0.45
-					beam.Width1 = 0.45
-					beam.FaceCamera = true
-					beam.LightEmission = 0.4
+					beam.Attachment0=a0; beam.Attachment1=a1
+					beam.Width0=0.45; beam.Width1=0.45
+					beam.FaceCamera=true; beam.LightEmission=0.4
 					beam.Parent = Workspace.Terrain
-
-					data = {Beam = beam, A0 = a0, A1 = a1}
-					espBeams[player] = data
+					data = {Beam=beam, A0=a0, A1=a1}; espBeams[player] = data
 				end
-
 				local look = root.CFrame.LookVector
-				local dir = Vector3.new(look.X, 0, look.Z)
-				if dir.Magnitude < 0.05 then
-					dir = Vector3.new(0, 0, -1)
-				else
-					dir = dir.Unit
-				end
-
+				local dir = Vector3.new(look.X,0,look.Z)
+				if dir.Magnitude < 0.05 then dir=Vector3.new(0,0,-1) else dir=dir.Unit end
 				local state = hum:GetState()
-				local inAir = state == Enum.HumanoidStateType.Jumping or state == Enum.HumanoidStateType.Freefall
-
+				local inAir = state==Enum.HumanoidStateType.Jumping or state==Enum.HumanoidStateType.Freefall
 				local tilt = getTiltAmount(root, hum)
-
 				if inAir and math.abs(tilt) > 0.22 then
-					local angle = math.rad(-tilt * 13)
-					local cos, sin = math.cos(angle), math.sin(angle)
-
-					local newX = dir.X * cos - dir.Z * sin
-					local newZ = dir.X * sin + dir.Z * cos
-					dir = Vector3.new(newX, 0, newZ).Unit
-
-					data.Beam.Color = ColorSequence.new(Color3.fromRGB(0, 140, 255))
+					local angle = math.rad(-tilt*13)
+					local cos,sin = math.cos(angle),math.sin(angle)
+					dir = Vector3.new(dir.X*cos-dir.Z*sin, 0, dir.X*sin+dir.Z*cos).Unit
+					data.Beam.Color = ColorSequence.new(Color3.fromRGB(0,140,255))
 				else
-					data.Beam.Color = ColorSequence.new(Color3.fromRGB(200, 30, 30))
+					data.Beam.Color = ColorSequence.new(Color3.fromRGB(200,30,30))
 				end
-
-				data.A0.WorldPosition = root.Position + dir * 0.7
-				data.A1.WorldPosition = root.Position + dir * 60
+				data.A0.WorldPosition = root.Position + dir*0.7
+				data.A1.WorldPosition = root.Position + dir*60
 			end
 		end
 	end
-
 	for player, data in pairs(espBeams) do
 		if not player.Parent then
-			pcall(function()
-				data.Beam:Destroy()
-				data.A0:Destroy()
-				data.A1:Destroy()
-			end)
+			pcall(function() data.Beam:Destroy(); data.A0:Destroy(); data.A1:Destroy() end)
 			espBeams[player] = nil
 		end
 	end
@@ -447,15 +570,11 @@ if not success or not OnyxUI then
 end
 
 local Window = OnyxUI:CreateWindow({
-	name = "JOSSEPOPSIER",
-	subtitle = "Volleyball Legends",
-	toggleKey = Enum.KeyCode.RightShift,
-	mobile = UserInputService.TouchEnabled or not UserInputService.KeyboardEnabled,
-	configuration = {
-		fileName = "JOSSEPOPSIER",
-		autoSave = false,
-		autoLoad = false
-	}
+	name        = "JOSSEPOPSIER",
+	subtitle    = "Volleyball Legends",
+	toggleKey   = Enum.KeyCode.RightShift,
+	mobile      = UserInputService.TouchEnabled or not UserInputService.KeyboardEnabled,
+	configuration = { fileName="JOSSEPOPSIER", autoSave=false, autoLoad=false }
 })
 
 if Window._gui then
@@ -469,61 +588,32 @@ local MainTab = Window:CreateTab({ name = "Main" })
 
 local HitboxSection = MainTab:CreateSection({ name = "Hitbox", side = "left" })
 HitboxSection:CreateToggle({
-	name = "Hitbox Extender",
-	value = hitboxEnabled,
-	callback = function(v)
-		toggleHitbox(v)
-	end
+	name = "Hitbox Extender", value = hitboxEnabled,
+	callback = function(v) toggleHitbox(v) end
 })
 HitboxSection:CreateSlider({
-	name = "Hitbox Size",
-	range = {1, 8},
-	value = hitboxSize,
-	increment = 0.05,
-	suffix = "",
-	callback = function(v)
-		hitboxSize = v
-		if hitboxEnabled then
-			updateHitboxes(v)
-		end
-	end
+	name = "Hitbox Size", range = {1,8}, value = hitboxSize, increment = 0.05, suffix = "",
+	callback = function(v) hitboxSize=v; if hitboxEnabled then updateHitboxes(v) end end
 })
 
 local SpikeSection = MainTab:CreateSection({ name = "Spike / Serve", side = "right" })
 SpikeSection:CreateToggle({
-	name = "Max Serve",
-	value = maxServeEnabled,
-	callback = function(v)
-		setMaxServe(v)
-	end
+	name = "Max Serve", value = maxServeEnabled,
+	callback = function(v) setMaxServe(v) end
 })
 SpikeSection:CreateToggle({
-	name = "Auto TSH Max Spike",
-	value = maxSpikeEnabled,
-	callback = function(v)
-		setMaxSpike(v)
-	end
+	name = "Auto TSH Max Spike", value = maxSpikeEnabled,
+	callback = function(v) setMaxSpike(v) end
 })
 SpikeSection:CreateSlider({
-	name = "Spike Charge",
-	range = {0.50, 1.00},
-	value = maxSpikeCharge,
-	increment = 0.01,
-	suffix = "",
-	callback = function(v)
-		maxSpikeCharge = v
-	end
+	name = "Spike Charge", range = {0.50,1.00}, value = maxSpikeCharge, increment = 0.01, suffix = "",
+	callback = function(v) maxSpikeCharge=v end
 })
 SpikeSection:CreateToggle({
-	name = "Silent Spike Button",
-	value = silentSpikeEnabled,
+	name = "Silent Spike Button", value = silentSpikeEnabled,
 	callback = function(v)
 		silentSpikeEnabled = v
-		if v then
-			createSilentSpikeButton()
-		else
-			destroySilentSpikeButton()
-		end
+		if v then createSilentSpikeButton() else destroySilentSpikeButton() end
 	end
 })
 
@@ -532,34 +622,22 @@ local CharTab = Window:CreateTab({ name = "Character" })
 
 local MoveSection = CharTab:CreateSection({ name = "Movement", side = "left" })
 MoveSection:CreateToggle({
-	name = "Auto Shiftlock",
-	value = shiftlockEnabled,
+	name = "Auto Shiftlock", value = shiftlockEnabled,
 	callback = function(v)
 		shiftlockEnabled = v
-		if v and LP.Character then
-			setupShiftlock(LP.Character)
-		end
+		if v and LP.Character then setupShiftlock(LP.Character) end
 	end
 })
 MoveSection:CreateToggle({
-	name = "Desync",
-	value = asyncDesyncEnabled,
+	name = "Desync", value = asyncDesyncEnabled,
 	callback = function(v)
 		asyncDesyncEnabled = v
-		if v and LP.Character then
-			setupDesync(LP.Character)
-		end
+		if v and LP.Character then setupDesync(LP.Character) end
 	end
 })
 MoveSection:CreateSlider({
-	name = "Desync Duration",
-	range = {0.05, 1.00},
-	value = desyncDuration,
-	increment = 0.01,
-	suffix = "s",
-	callback = function(v)
-		desyncDuration = v
-	end
+	name = "Desync Duration", range = {0.05,1.00}, value = desyncDuration, increment = 0.01, suffix = "s",
+	callback = function(v) desyncDuration=v end
 })
 
 local WarnSection = CharTab:CreateSection({ name = "Warning", side = "right" })
@@ -572,43 +650,128 @@ local VisTab = Window:CreateTab({ name = "Visuals" })
 
 local EspSection = VisTab:CreateSection({ name = "ESP", side = "left" })
 EspSection:CreateToggle({
-	name = "Hitbox ESP",
-	value = hitboxVisible,
-	callback = function(v)
-		hitboxVisible = v
-		updateHitboxes(hitboxSize)
-	end
+	name = "Hitbox ESP", value = hitboxVisible,
+	callback = function(v) hitboxVisible=v; updateHitboxes(hitboxSize) end
 })
 EspSection:CreateToggle({
-	name = "Direction ESP",
-	value = espEnabled,
+	name = "Direction ESP", value = espEnabled,
+	callback = function(v) espEnabled=v; if not v then clearESP() end end
+})
+
+-- ===== BALL CHANGER =====
+local BallSection = VisTab:CreateSection({ name = "Ball Changer", side = "left" })
+
+local ballList = getBallList()
+
+BallSection:CreateToggle({
+	name = "Ball Changer", value = false,
 	callback = function(v)
-		espEnabled = v
-		if not v then
-			clearESP()
+		ballEnabled = v
+		refreshAllBalls()
+	end
+})
+
+local ballDropdown = BallSection:CreateDropdown({
+	name    = "Ball Skin",
+	options = ballList,
+	value   = ballList[1] or "ClassicBall",
+	callback = function(v)
+		if v then
+			ballSkin = v
+			if ballEnabled then refreshAllBalls() end
 		end
 	end
 })
 
-local InfoSection = VisTab:CreateSection({ name = "Info", side = "right" })
+BallSection:CreateButton({
+	name = "Refresh Ball List",
+	callback = function()
+		local newList = getBallList()
+		ballDropdown:Refresh(newList)
+	end
+})
+
+-- ===== PLAYER CARD CHANGER =====
+local CardSection = VisTab:CreateSection({ name = "Player Card", side = "right" })
+
+local cardList = getCardList()
+
+CardSection:CreateToggle({
+	name = "Card Changer", value = false,
+	callback = function(v)
+		cardEnabled = v
+		if v then setupCardHook() else teardownCardHook() end
+	end
+})
+
+local cardDropdown = CardSection:CreateDropdown({
+	name    = "Card Skin",
+	options = cardList,
+	value   = cardList[1] or "UltimateChampionPlayerCard",
+	callback = function(v)
+		if v then cardSkin = v end
+	end
+})
+
+CardSection:CreateButton({
+	name = "Preview Card",
+	callback = function() fireCard() end
+})
+
+CardSection:CreateButton({
+	name = "Refresh Card List",
+	callback = function()
+		local newList = getCardList()
+		cardDropdown:Refresh(newList)
+	end
+})
+
+-- ===== SCORE EFFECT CHANGER =====
+local EffectSection = VisTab:CreateSection({ name = "Score Effect", side = "right" })
+
+local effectList = getEffectList()
+
+EffectSection:CreateToggle({
+	name = "Effect Changer", value = false,
+	callback = function(v)
+		effectEnabled = v
+		if v then setupEffectHook() else teardownEffectHook() end
+	end
+})
+
+local effectDropdown = EffectSection:CreateDropdown({
+	name    = "Score Effect",
+	options = effectList,
+	value   = effectList[1] or "SupernovaScoreEffect",
+	callback = function(v)
+		if v then effectSkin = v end
+	end
+})
+
+EffectSection:CreateButton({
+	name = "Refresh Effect List",
+	callback = function()
+		local newList = getEffectList()
+		effectDropdown:Refresh(newList)
+	end
+})
+
+-- ===== INFO / UNLOAD =====
+local InfoSection = VisTab:CreateSection({ name = "Info", side = "left" })
 InfoSection:CreateLabel("Menu key: Right Shift")
 InfoSection:CreateLabel("Drag silent spike button")
 InfoSection:CreateButton({
 	name = "Unload",
 	callback = function()
-		if Window.Unload then
-			pcall(Window.Unload, Window)
-		end
-		if silentSpikeGui then
-			silentSpikeGui:Destroy()
-		end
+		if Window.Unload then pcall(Window.Unload, Window) end
+		if silentSpikeGui then silentSpikeGui:Destroy() end
 		clearESP()
+		teardownCardHook()
+		teardownEffectHook()
+		ballEnabled = false; refreshAllBalls()
 		if hitboxConn then hitboxConn:Disconnect() end
 		if facingConn then facingConn:Disconnect() end
 		if desyncConn then desyncConn:Disconnect() end
-		if maxHook then
-			-- leave hook (can't cleanly unhook easily)
-		end
 	end
 })
 
@@ -617,6 +780,9 @@ LP.CharacterAdded:Connect(function(char)
 	task.wait(0.35)
 	if shiftlockEnabled then setupShiftlock(char) end
 	if asyncDesyncEnabled then setupDesync(char) end
+	if cardEnabled then
+		task.wait(1); teardownCardHook(); setupCardHook()
+	end
 end)
 
-print("JOSSEPOPSIER loaded (OnyxUI)")
+print("JOSSEPOPSIER loaded — Ball/Card/Effect changers active")
