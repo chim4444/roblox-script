@@ -21,21 +21,9 @@ local PG = LP:WaitForChild("PlayerGui")
 if PG:FindFirstChild("JOSSEPOPSIER") then
 	PG.JOSSEPOPSIER:Destroy()
 end
-
-local UI = Instance.new("ScreenGui")
-UI.Name = "JOSSEPOPSIER"
-UI.ResetOnSpawn = false
-UI.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-UI.Parent = PG
-
--- Colors
-local ACCENT     = Color3.fromRGB(145, 70, 255)
-local BG_MAIN    = Color3.fromRGB(16, 16, 22)
-local BG_SIDE    = Color3.fromRGB(22, 22, 30)
-local BG_CARD    = Color3.fromRGB(30, 30, 40)
-local BG_BTN     = Color3.fromRGB(40, 40, 52)
-local TEXT_MAIN  = Color3.fromRGB(245, 245, 250)
-local TEXT_DIM   = Color3.fromRGB(140, 140, 155)
+if PG:FindFirstChild("NoicRoChessStandalone") then
+	-- leave other UIs alone
+end
 
 -- ===================== STATES =====================
 local hitboxEnabled = false
@@ -61,10 +49,8 @@ local facingUntil = 0
 local faceTime = 0.05
 local facingConn = nil
 
--- Silent Spike
 local silentSpikeEnabled = false
 local silentSpikeGui = nil
-
 
 -- ===================== SILENT SPIKE =====================
 local function getBallId()
@@ -170,7 +156,6 @@ local function createSilentSpikeButton()
 		end
 	end)
 end
-
 
 local function destroySilentSpikeButton()
 	if silentSpikeGui then
@@ -281,8 +266,6 @@ local function setMaxSpike(state)
 	maxSpikeEnabled = state
 	if state then setupMaxHook() end
 end
-
-
 
 -- ===================== DESYNC =====================
 local function applyDesync(state)
@@ -453,417 +436,187 @@ RunService.RenderStepped:Connect(function()
 	end
 end)
 
--- ===================== UI =====================
-local Main = Instance.new("Frame")
-Main.Size = UDim2.new(0, 460, 0, 340)
-Main.Position = UDim2.new(0.5, -230, 0.5, -170)
-Main.BackgroundColor3 = BG_MAIN
-Main.BorderSizePixel = 0
-Main.Parent = UI
-Instance.new("UICorner", Main).CornerRadius = UDim.new(0, 14)
-
-local stroke = Instance.new("UIStroke", Main)
-stroke.Color = Color3.fromRGB(50, 50, 65)
-stroke.Thickness = 1
-stroke.Transparency = 0.3
-
-local title = Instance.new("TextLabel")
-title.Size = UDim2.new(1, -20, 0, 22)
-title.Position = UDim2.new(0, 16, 0, 10)
-title.BackgroundTransparency = 1
-title.Text = "JOSSEPOPSIER"
-title.TextColor3 = ACCENT
-title.Font = Enum.Font.GothamBold
-title.TextSize = 18
-title.TextXAlignment = Enum.TextXAlignment.Left
-title.Parent = Main
-
-local sub = Instance.new("TextLabel")
-sub.Size = UDim2.new(1, -20, 0, 14)
-sub.Position = UDim2.new(0, 16, 0, 30)
-sub.BackgroundTransparency = 1
-sub.Text = "Volleyball Legends"
-sub.TextColor3 = TEXT_DIM
-sub.Font = Enum.Font.Gotham
-sub.TextSize = 11
-sub.TextXAlignment = Enum.TextXAlignment.Left
-sub.Parent = Main
-
--- Drag + Clamp
-local dragging, dragStart, startPos = false, nil, nil
-Main.InputBegan:Connect(function(input)
-	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-		dragging = true
-		dragStart = input.Position
-		startPos = Main.AbsolutePosition
-	end
+-- ===================== ONYX UI =====================
+local success, OnyxUI = pcall(function()
+	return loadstring(game:HttpGet("https://raw.githubusercontent.com/ludicious-claw/ideal-happiness/refs/heads/main/OnyxUI.lua"))()
 end)
 
-UserInputService.InputChanged:Connect(function(input)
-	if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
-		local delta = input.Position - dragStart
-		local viewport = Camera.ViewportSize
-		local size = Main.AbsoluteSize
-		local newX = math.clamp(startPos.X + delta.X, -size.X * 0.3, viewport.X - size.X * 0.7)
-		local newY = math.clamp(startPos.Y + delta.Y, -size.Y * 0.2, viewport.Y - size.Y * 0.7)
-		Main.Position = UDim2.new(0, newX, 0, newY)
-	end
-end)
-
-UserInputService.InputEnded:Connect(function(input)
-	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-		dragging = false
-	end
-end)
-
--- Hide Button
-local hideBtn = Instance.new("TextButton")
-hideBtn.Size = UDim2.new(0, 70, 0, 30)
-hideBtn.Position = UDim2.new(1, -85, 0, 70)
-hideBtn.BackgroundColor3 = ACCENT
-hideBtn.Text = "HIDE"
-hideBtn.TextColor3 = TEXT_MAIN
-hideBtn.Font = Enum.Font.GothamBold
-hideBtn.TextSize = 13
-hideBtn.Parent = UI
-Instance.new("UICorner", hideBtn).CornerRadius = UDim.new(0, 8)
-
-local uiVisible = true
-hideBtn.MouseButton1Click:Connect(function()
-	uiVisible = not uiVisible
-	Main.Visible = uiVisible
-	hideBtn.Text = uiVisible and "HIDE" or "SHOW"
-end)
-
-local hDragging, hDragStart, hStartPos
-hideBtn.InputBegan:Connect(function(input)
-	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-		hDragging = true
-		hDragStart = input.Position
-		hStartPos = hideBtn.AbsolutePosition
-	end
-end)
-
-UserInputService.InputChanged:Connect(function(input)
-	if hDragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
-		local delta = input.Position - hDragStart
-		local viewport = Camera.ViewportSize
-		local size = hideBtn.AbsoluteSize
-		local newX = math.clamp(hStartPos.X + delta.X, -20, viewport.X - size.X + 20)
-		local newY = math.clamp(hStartPos.Y + delta.Y, -10, viewport.Y - size.Y + 10)
-		hideBtn.Position = UDim2.new(0, newX, 0, newY)
-	end
-end)
-
-UserInputService.InputEnded:Connect(function(input)
-	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-		hDragging = false
-	end
-end)
-
--- Sidebar
-local sidebar = Instance.new("Frame")
-sidebar.Size = UDim2.new(0, 105, 1, -55)
-sidebar.Position = UDim2.new(0, 10, 0, 50)
-sidebar.BackgroundColor3 = BG_SIDE
-sidebar.BorderSizePixel = 0
-sidebar.Parent = Main
-Instance.new("UICorner", sidebar).CornerRadius = UDim.new(0, 10)
-
-local content = Instance.new("ScrollingFrame")
-content.Size = UDim2.new(1, -130, 1, -60)
-content.Position = UDim2.new(0, 122, 0, 52)
-content.BackgroundTransparency = 1
-content.BorderSizePixel = 0
-content.ScrollBarThickness = 3
-content.ScrollBarImageColor3 = ACCENT
-content.CanvasSize = UDim2.new(0, 0, 0, 0)
-content.AutomaticCanvasSize = Enum.AutomaticSize.Y
-content.Parent = Main
-
-local listLayout = Instance.new("UIListLayout")
-listLayout.Padding = UDim.new(0, 8)
-listLayout.Parent = content
-
-local padding = Instance.new("UIPadding")
-padding.PaddingTop = UDim.new(0, 4)
-padding.PaddingLeft = UDim.new(0, 2)
-padding.PaddingRight = UDim.new(0, 6)
-padding.Parent = content
-
-local currentTab = nil
-local tabButtons = {}
-
-local function clearContent()
-	for _, child in ipairs(content:GetChildren()) do
-		if not child:IsA("UIListLayout") and not child:IsA("UIPadding") then
-			child:Destroy()
-		end
-	end
+if not success or not OnyxUI then
+	warn("[JOSSEPOPSIER] Failed to load OnyxUI")
+	return
 end
 
-local function switchTab(name)
-	if currentTab == name then return end
-	currentTab = name
-	for id, btn in pairs(tabButtons) do
-		if id == name then
-			btn.BackgroundColor3 = ACCENT
-			btn.TextColor3 = TEXT_MAIN
-		else
-			btn.BackgroundColor3 = BG_BTN
-			btn.TextColor3 = TEXT_DIM
-		end
+local Window = OnyxUI:CreateWindow({
+	name = "JOSSEPOPSIER",
+	subtitle = "Volleyball Legends",
+	toggleKey = Enum.KeyCode.RightShift,
+	mobile = UserInputService.TouchEnabled or not UserInputService.KeyboardEnabled,
+	configuration = {
+		fileName = "JOSSEPOPSIER",
+		autoSave = false,
+		autoLoad = false
+	}
+})
+
+if Window._gui then
+	Window._gui.Name = "JOSSEPOPSIER"
+	Window._gui.ResetOnSpawn = false
+	Window._gui.Parent = PG
+end
+
+-- ===== MAIN TAB =====
+local MainTab = Window:CreateTab({ name = "Main" })
+
+local HitboxSection = MainTab:CreateSection({ name = "Hitbox", side = "left" })
+HitboxSection:CreateToggle({
+	name = "Hitbox Extender",
+	value = hitboxEnabled,
+	callback = function(v)
+		toggleHitbox(v)
 	end
-	clearContent()
-	if name == "Main" then buildMain()
-	elseif name == "Character" then buildCharacter()
-	elseif name == "Visuals" then buildVisuals() end
-end
-
-local tabData = {
-	{id = "Main", text = "Main"},
-	{id = "Character", text = "Character"},
-	{id = "Visuals", text = "Visuals"}
-}
-
-for i, t in ipairs(tabData) do
-	local btn = Instance.new("TextButton")
-	btn.Size = UDim2.new(1, -12, 0, 34)
-	btn.Position = UDim2.new(0, 6, 0, 8 + (i-1)*42)
-	btn.BackgroundColor3 = (i == 1) and ACCENT or BG_BTN
-	btn.Text = t.text
-	btn.TextColor3 = (i == 1) and TEXT_MAIN or TEXT_DIM
-	btn.Font = Enum.Font.GothamBold
-	btn.TextSize = 13
-	btn.AutoButtonColor = false
-	btn.Parent = sidebar
-	Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 8)
-	tabButtons[t.id] = btn
-	btn.MouseButton1Click:Connect(function()
-		switchTab(t.id)
-	end)
-end
-
--- ===================== UI HELPERS =====================
-local function makeToggle(text, default, callback)
-	local row = Instance.new("Frame")
-	row.Size = UDim2.new(1, -4, 0, 38)
-	row.BackgroundColor3 = BG_CARD
-	row.BorderSizePixel = 0
-	row.Parent = content
-	Instance.new("UICorner", row).CornerRadius = UDim.new(0, 8)
-
-	local lbl = Instance.new("TextLabel")
-	lbl.Size = UDim2.new(1, -70, 1, 0)
-	lbl.Position = UDim2.new(0, 12, 0, 0)
-	lbl.BackgroundTransparency = 1
-	lbl.Text = text
-	lbl.TextColor3 = TEXT_DIM
-	lbl.Font = Enum.Font.GothamMedium
-	lbl.TextSize = 13
-	lbl.TextXAlignment = Enum.TextXAlignment.Left
-	lbl.Parent = row
-
-	local btn = Instance.new("TextButton")
-	btn.Size = UDim2.new(0, 48, 0, 24)
-	btn.Position = UDim2.new(1, -56, 0.5, -12)
-	btn.BackgroundColor3 = BG_BTN
-	btn.Text = "OFF"
-	btn.TextColor3 = TEXT_DIM
-	btn.Font = Enum.Font.GothamBold
-	btn.TextSize = 11
-	btn.AutoButtonColor = false
-	btn.Parent = row
-	Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
-
-	local on = default
-	local function refresh()
-		btn.Text = on and "ON" or "OFF"
-		btn.BackgroundColor3 = on and ACCENT or BG_BTN
-		btn.TextColor3 = on and TEXT_MAIN or TEXT_DIM
-		lbl.TextColor3 = on and TEXT_MAIN or TEXT_DIM
-	end
-	refresh()
-
-	btn.MouseButton1Click:Connect(function()
-		on = not on
-		refresh()
-		callback(on)
-	end)
-end
-
-local function makeSlider(text, min, max, default, callback)
-	local row = Instance.new("Frame")
-	row.Size = UDim2.new(1, -4, 0, 70)
-	row.BackgroundColor3 = BG_CARD
-	row.BorderSizePixel = 0
-	row.Parent = content
-	Instance.new("UICorner", row).CornerRadius = UDim.new(0, 8)
-
-	local lbl = Instance.new("TextLabel")
-	lbl.Size = UDim2.new(0.55, 0, 0, 18)
-	lbl.Position = UDim2.new(0, 12, 0, 6)
-	lbl.BackgroundTransparency = 1
-	lbl.Text = text
-	lbl.TextColor3 = TEXT_DIM
-	lbl.Font = Enum.Font.GothamMedium
-	lbl.TextSize = 13
-	lbl.TextXAlignment = Enum.TextXAlignment.Left
-	lbl.Parent = row
-
-	local textBox = Instance.new("TextBox")
-	textBox.Size = UDim2.new(0, 58, 0, 22)
-	textBox.Position = UDim2.new(1, -70, 0, 5)
-	textBox.BackgroundColor3 = BG_BTN
-	textBox.Text = string.format("%.2f", default)
-	textBox.TextColor3 = TEXT_MAIN
-	textBox.Font = Enum.Font.GothamBold
-	textBox.TextSize = 13
-	textBox.ClearTextOnFocus = false
-	textBox.Parent = row
-	Instance.new("UICorner", textBox).CornerRadius = UDim.new(0, 6)
-
-	local bar = Instance.new("Frame")
-	bar.Size = UDim2.new(1, -24, 0, 5)
-	bar.Position = UDim2.new(0, 12, 0, 42)
-	bar.BackgroundColor3 = BG_BTN
-	bar.Parent = row
-	Instance.new("UICorner", bar).CornerRadius = UDim.new(1, 0)
-
-	local fill = Instance.new("Frame")
-	fill.Size = UDim2.new((default - min) / (max - min), 0, 1, 0)
-	fill.BackgroundColor3 = ACCENT
-	fill.Parent = bar
-	Instance.new("UICorner", fill).CornerRadius = UDim.new(1, 0)
-
-	local knob = Instance.new("TextButton")
-	knob.Size = UDim2.new(0, 14, 0, 14)
-	knob.Position = UDim2.new((default - min) / (max - min), -7, 0.5, -7)
-	knob.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-	knob.Text = ""
-	knob.Parent = bar
-	Instance.new("UICorner", knob).CornerRadius = UDim.new(1, 0)
-
-	local function update(val)
-		val = math.clamp(val, min, max)
-		val = math.floor(val * 100 + 0.5) / 100
-		local pct = (val - min) / (max - min)
-		fill.Size = UDim2.new(pct, 0, 1, 0)
-		knob.Position = UDim2.new(pct, -7, 0.5, -7)
-		textBox.Text = string.format("%.2f", val)
-		callback(val)
-	end
-
-	local sliding = false
-	knob.InputBegan:Connect(function(i)
-		if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
-			sliding = true
-		end
-	end)
-	UserInputService.InputEnded:Connect(function(i)
-		if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
-			sliding = false
-		end
-	end)
-	UserInputService.InputChanged:Connect(function(i)
-		if sliding and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
-			local pct = math.clamp((i.Position.X - bar.AbsolutePosition.X) / bar.AbsoluteSize.X, 0, 1)
-			update(min + pct * (max - min))
-		end
-	end)
-
-	textBox.FocusLost:Connect(function()
-		local num = tonumber(textBox.Text)
-		if num then
-			update(num)
-		else
-			textBox.Text = string.format("%.2f", default)
-		end
-	end)
-end
-
-local function makeWarning(text)
-	local warning = Instance.new("Frame")
-	warning.Size = UDim2.new(1, -4, 0, 52)
-	warning.BackgroundColor3 = Color3.fromRGB(90, 20, 20)
-	warning.BorderSizePixel = 0
-	warning.Parent = content
-	Instance.new("UICorner", warning).CornerRadius = UDim.new(0, 8)
-
-	local stroke = Instance.new("UIStroke")
-	stroke.Color = Color3.fromRGB(255, 60, 60)
-	stroke.Thickness = 2
-	stroke.Parent = warning
-
-	local lbl = Instance.new("TextLabel")
-	lbl.Size = UDim2.new(1, -16, 1, 0)
-	lbl.Position = UDim2.new(0, 8, 0, 0)
-	lbl.BackgroundTransparency = 1
-	lbl.Text = text
-	lbl.TextColor3 = Color3.fromRGB(255, 120, 120)
-	lbl.Font = Enum.Font.GothamBold
-	lbl.TextSize = 12
-	lbl.TextWrapped = true
-	lbl.TextXAlignment = Enum.TextXAlignment.Left
-	lbl.TextYAlignment = Enum.TextYAlignment.Center
-	lbl.Parent = warning
-end
-
--- Build Tabs
-function buildMain()
-	makeToggle("Hitbox Extender", hitboxEnabled, function(v) toggleHitbox(v) end)
-	makeSlider("Hitbox Size", 1, 8, hitboxSize, function(v)
+})
+HitboxSection:CreateSlider({
+	name = "Hitbox Size",
+	range = {1, 8},
+	value = hitboxSize,
+	increment = 0.05,
+	suffix = "",
+	callback = function(v)
 		hitboxSize = v
-		if hitboxEnabled then updateHitboxes(v) end
-	end)
-	makeToggle("Max Serve", maxServeEnabled, function(v) setMaxServe(v) end)
-	makeToggle("Auto TSH Max Spike", maxSpikeEnabled, function(v) setMaxSpike(v) end)
-	makeSlider("Spike Charge", 0.50, 1.00, maxSpikeCharge, function(v)
+		if hitboxEnabled then
+			updateHitboxes(v)
+		end
+	end
+})
+
+local SpikeSection = MainTab:CreateSection({ name = "Spike / Serve", side = "right" })
+SpikeSection:CreateToggle({
+	name = "Max Serve",
+	value = maxServeEnabled,
+	callback = function(v)
+		setMaxServe(v)
+	end
+})
+SpikeSection:CreateToggle({
+	name = "Auto TSH Max Spike",
+	value = maxSpikeEnabled,
+	callback = function(v)
+		setMaxSpike(v)
+	end
+})
+SpikeSection:CreateSlider({
+	name = "Spike Charge",
+	range = {0.50, 1.00},
+	value = maxSpikeCharge,
+	increment = 0.01,
+	suffix = "",
+	callback = function(v)
 		maxSpikeCharge = v
-	end)
-	makeToggle("Silent Spike Button", silentSpikeEnabled, function(v)
+	end
+})
+SpikeSection:CreateToggle({
+	name = "Silent Spike Button",
+	value = silentSpikeEnabled,
+	callback = function(v)
 		silentSpikeEnabled = v
 		if v then
 			createSilentSpikeButton()
 		else
 			destroySilentSpikeButton()
 		end
-	end)
-end
+	end
+})
 
-function buildCharacter()
-	makeToggle("Auto Shiftlock", shiftlockEnabled, function(v)
+-- ===== CHARACTER TAB =====
+local CharTab = Window:CreateTab({ name = "Character" })
+
+local MoveSection = CharTab:CreateSection({ name = "Movement", side = "left" })
+MoveSection:CreateToggle({
+	name = "Auto Shiftlock",
+	value = shiftlockEnabled,
+	callback = function(v)
 		shiftlockEnabled = v
-		if v and LP.Character then setupShiftlock(LP.Character) end
-	end)
-	makeToggle("Desync", asyncDesyncEnabled, function(v)
+		if v and LP.Character then
+			setupShiftlock(LP.Character)
+		end
+	end
+})
+MoveSection:CreateToggle({
+	name = "Desync",
+	value = asyncDesyncEnabled,
+	callback = function(v)
 		asyncDesyncEnabled = v
-		if v and LP.Character then setupDesync(LP.Character) end
-	end)
-	makeSlider("Desync Duration", 0.05, 1.00, desyncDuration, function(v)
+		if v and LP.Character then
+			setupDesync(LP.Character)
+		end
+	end
+})
+MoveSection:CreateSlider({
+	name = "Desync Duration",
+	range = {0.05, 1.00},
+	value = desyncDuration,
+	increment = 0.01,
+	suffix = "s",
+	callback = function(v)
 		desyncDuration = v
-	end)
-	makeWarning("⚠ WARNING  •  Recommended: 0.15\nHigher values look extremely obvious and increase ban risk!")
-end
+	end
+})
 
-function buildVisuals()
-	makeToggle("Hitbox ESP", hitboxVisible, function(v)
+local WarnSection = CharTab:CreateSection({ name = "Warning", side = "right" })
+WarnSection:CreateLabel("Recommended: 0.15")
+WarnSection:CreateLabel("Higher values look obvious")
+WarnSection:CreateLabel("and raise ban risk")
+
+-- ===== VISUALS TAB =====
+local VisTab = Window:CreateTab({ name = "Visuals" })
+
+local EspSection = VisTab:CreateSection({ name = "ESP", side = "left" })
+EspSection:CreateToggle({
+	name = "Hitbox ESP",
+	value = hitboxVisible,
+	callback = function(v)
 		hitboxVisible = v
 		updateHitboxes(hitboxSize)
-	end)
-	makeToggle("Direction ESP", espEnabled, function(v)
+	end
+})
+EspSection:CreateToggle({
+	name = "Direction ESP",
+	value = espEnabled,
+	callback = function(v)
 		espEnabled = v
-		if not v then clearESP() end
-	end)
-end
+		if not v then
+			clearESP()
+		end
+	end
+})
 
+local InfoSection = VisTab:CreateSection({ name = "Info", side = "right" })
+InfoSection:CreateLabel("Menu key: Right Shift")
+InfoSection:CreateLabel("Drag silent spike button")
+InfoSection:CreateButton({
+	name = "Unload",
+	callback = function()
+		if Window.Unload then
+			pcall(Window.Unload, Window)
+		end
+		if silentSpikeGui then
+			silentSpikeGui:Destroy()
+		end
+		clearESP()
+		if hitboxConn then hitboxConn:Disconnect() end
+		if facingConn then facingConn:Disconnect() end
+		if desyncConn then desyncConn:Disconnect() end
+		if maxHook then
+			-- leave hook (can't cleanly unhook easily)
+		end
+	end
+})
+
+-- Character added
 LP.CharacterAdded:Connect(function(char)
 	task.wait(0.35)
 	if shiftlockEnabled then setupShiftlock(char) end
 	if asyncDesyncEnabled then setupDesync(char) end
 end)
 
-task.defer(function()
-	switchTab("Main")
-	print("JOSSEPOPSIER loaded")
-end)
+print("JOSSEPOPSIER loaded (OnyxUI)")
