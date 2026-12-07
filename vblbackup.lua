@@ -561,7 +561,7 @@ end)
 
 -- ===================== ONYX UI =====================
 local success, OnyxUI = pcall(function()
-	return loadstring(game:HttpGet("https://raw.githubusercontent.com/ludicious-claw/ideal-happiness/refs/heads/main/OnyxUI.lua"))()
+	return loadstring(game:HttpGet("https://raw.githubusercontent.com/onyxuilibrary/onyx-ui/main/source.lua"))()
 end)
 
 if not success or not OnyxUI then
