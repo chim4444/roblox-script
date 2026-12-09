@@ -1,9 +1,7 @@
 local v_u_103 = game:GetService("Players")
-local v104 = game:GetService("ReplicatedStorage")
+local v104    = game:GetService("ReplicatedStorage")
 local v_u_105 = game:GetService("HttpService")
 local v_u_106 = game:GetService("UserInputService")
-local TweenService = game:GetService("TweenService")
-local evalTweenInfo = TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
 local v107 = v104:FindFirstChild("ChessClient")
 local v108 = v104:FindFirstChild("Chess")
 if game.PlaceId == 130878180532794 and (v108 and v107) then
@@ -19,295 +17,621 @@ if game.PlaceId == 130878180532794 and (v108 and v107) then
 	local v_u_118 = math.max
 	local v_u_119 = math.min
 	local v_u_120 = os.clock
+
+	-- ── eval overlay (v2) ──────────────────────────────────────────────────
+	-- Adds bishop pair, rooks on open files, passed pawns, king shield,
+	-- endgame king centralization. Verifies board layout; disables silently
+	-- if anything doesn't line up.
+	local vEvalMap = nil
+	local function vEvalOverlay(pos)
+		local M = vEvalMap
+		if not M then return 0 end
+		local b = pos.board
+		if type(b) ~= "table" then return 0 end
+		local ws = M.whiteSign
+		local sq = M.sq
+		local wP  = { 0,0,0,0,0,0,0,0,0 }
+		local bP  = { 0,0,0,0,0,0,0,0,0 }
+		local wPmax = { 0,0,0,0,0,0,0,0,0 }
+		local wPmin = { 9,9,9,9,9,9,9,9,9 }
+		local bPmax = { 0,0,0,0,0,0,0,0,0 }
+		local bPmin = { 9,9,9,9,9,9,9,9,9 }
+		local wB, bB = 0, 0
+		local wKf, wKr, bKf, bKr = 0,0,0,0
+		local wRf, bRf = {}, {}
+		local wRn, bRn = 0, 0
+		local heavy = 0
+		for f = 1, 8 do
+			for r = 1, 8 do
+				local idx  = sq[f][r]
+				local code = b[idx]
+				if type(code) ~= "number" then return 0 end
+				if code ~= 0 then
+					local t     = code > 0 and code or -code
+					local white = (code * ws) > 0
+					if t == 1 then
+						if white then
+							wP[f] = wP[f] + 1
+							if r > wPmax[f] then wPmax[f] = r end
+							if r < wPmin[f] then wPmin[f] = r end
+						else
+							bP[f] = bP[f] + 1
+							if r > bPmax[f] then bPmax[f] = r end
+							if r < bPmin[f] then bPmin[f] = r end
+						end
+					elseif t == 6 then
+						if white then wKf,wKr = f,r else bKf,bKr = f,r end
+					elseif t == 3 then
+						heavy = heavy + 335
+						if white then wB = wB+1 else bB = bB+1 end
+					elseif t == 4 then
+						heavy = heavy + 500
+						if white then wRn=wRn+1; wRf[wRn]=f
+						else bRn=bRn+1; bRf[bRn]=f end
+					elseif t == 2 then heavy = heavy + 320
+					elseif t == 5 then heavy = heavy + 950
+					end
+				end
+			end
+		end
+		local score = 0
+		if wB >= 2 then score = score + 30 end
+		if bB >= 2 then score = score - 30 end
+		for i = 1, wRn do
+			local f = wRf[i]
+			if wP[f] == 0 then
+				score = score + (bP[f] == 0 and 24 or 12)
+			end
+		end
+		for i = 1, bRn do
+			local f = bRf[i]
+			if bP[f] == 0 then
+				score = score - (wP[f] == 0 and 24 or 12)
+			end
+		end
+		for f = 1, 8 do
+			if wP[f] > 0 and wPmax[f] < 9 then
+				local r = wPmax[f]
+				local passed = true
+				for ff = f-1, f+1 do
+					if ff >= 1 and ff <= 8 and bPmax[ff] > r then passed = false; break end
+				end
+				if passed then score = score + 8 + 6*(r-1) end
+			end
+			if bP[f] > 0 and bPmin[f] < 9 then
+				local r = bPmin[f]
+				local passed = true
+				for ff = f-1, f+1 do
+					if ff >= 1 and ff <= 8 and wPmin[ff] < r then passed = false; break end
+				end
+				if passed then score = score - 8 - 6*(8-r) end
+			end
+		end
+		if wKf > 0 then
+			local shield = 0
+			for ff = wKf-1, wKf+1 do
+				if ff >= 1 and ff <= 8 then
+					if wP[ff] == 0 then shield = shield - 10 end
+					for rr = wKr+1, wKr+2 do
+						local didx = (rr <= 8) and sq[ff][rr] or nil
+						if didx then
+							local code = b[didx]
+							if type(code)=="number" and (code*ws)>0 and (code>0 and code or -code)==1 then
+								shield = shield + 12
+							end
+						end
+					end
+				end
+			end
+			score = score + shield
+		end
+		if bKf > 0 then
+			local shield = 0
+			for ff = bKf-1, bKf+1 do
+				if ff >= 1 and ff <= 8 then
+					if bP[ff] == 0 then shield = shield - 10 end
+					for rr = bKr-1, bKr-2, -1 do
+						local didx = (rr >= 1) and sq[ff][rr] or nil
+						if didx then
+							local code = b[didx]
+							if type(code)=="number" and (code*ws)<0 and (code>0 and code or -code)==1 then
+								shield = shield + 12
+							end
+						end
+					end
+				end
+			end
+			score = score - shield
+		end
+		if heavy <= 2000 and wKf > 0 and bKf > 0 then
+			local wc = math.max(v_u_117(wKf-4.5), v_u_117(wKr-4.5))
+			local bc = math.max(v_u_117(bKf-4.5), v_u_117(bKr-4.5))
+			score = score + math.floor((bc-wc)*8)
+		end
+		return score * pos.side * M.sideWhite
+	end
+	local function vEval(pos)
+		local base = v_u_110.evaluate(pos)
+		if vEvalMap then
+			local extra = vEvalOverlay(pos)
+			if extra ~= 0 then return base + extra end
+		end
+		return base
+	end
+	do
+		local function build()
+			local alg = v_u_109.algToIndex64
+			if type(alg) ~= "function" then return nil end
+			local ok, a1, b1, a2, h1s, a8 = pcall(function()
+				return alg("a1"), alg("b1"), alg("a2"), alg("h1"), alg("a8")
+			end)
+			if not ok or type(a1)~="number" or type(b1)~="number" or type(a2)~="number" then return nil end
+			if type(h1s)~="number" or type(a8)~="number" then return nil end
+			local fv = b1 - a1
+			local rv = a2 - a1
+			local okF = (v_u_117(fv)==1 and v_u_117(rv)==8) or (v_u_117(fv)==8 and v_u_117(rv)==1)
+			if not okF then return nil end
+			if h1s ~= a1 + 7*fv or a8 ~= a1 + 7*rv then return nil end
+			local sq, fileOf, rankOf = {}, {}, {}
+			for f = 0, 7 do
+				sq[f+1] = {}
+				for r = 0, 7 do
+					local idx = a1 + f*fv + r*rv
+					sq[f+1][r+1] = idx
+					fileOf[idx] = f+1
+					rankOf[idx] = r+1
+				end
+			end
+			local okS, pos = pcall(v_u_109.new, v_u_109.START_FEN)
+			if not okS or not pos or type(pos.board)~="table" then return nil end
+			local brd = pos.board
+			local k1, k8 = brd[sq[5][1]], brd[sq[5][8]]
+			local p2, p7 = brd[sq[5][2]], brd[sq[5][7]]
+			local r1, q1 = brd[sq[1][1]], brd[sq[4][1]]
+			if type(k1)~="number" or v_u_117(k1)~=6 then return nil end
+			if type(k8)~="number" or v_u_117(k8)~=6 then return nil end
+			if type(p2)~="number" or v_u_117(p2)~=1 then return nil end
+			if type(p7)~="number" or v_u_117(p7)~=1 then return nil end
+			if type(r1)~="number" or v_u_117(r1)~=4 then return nil end
+			if type(q1)~="number" or v_u_117(q1)~=5 then return nil end
+			if k1*p2 <= 0 or k8*p7 <= 0 or k1*k8 >= 0 then return nil end
+			return { sq=sq, file=fileOf, rank=rankOf,
+				whiteSign = k1>0 and 1 or -1, sideWhite = pos.side }
+		end
+		local ok2, map = pcall(function()
+			local m = build()
+			if not m then return nil end
+			vEvalMap = m
+			local p1 = v_u_109.new(v_u_109.START_FEN)
+			vEvalOverlay(p1)
+			local p2 = v_u_109.new("r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 2 3")
+			vEvalOverlay(p2)
+			return m
+		end)
+		if not ok2 or not map then vEvalMap = nil end
+	end
+
+	-- ── global persistent transposition table (v1) ────────────────────────
+	local u_ttK1, u_ttK2, u_ttMove, u_ttScore, u_ttDepth, u_ttFlag = {},{},{},{},{},{}
+	local u_ttMask = 131071  -- 2^17 - 1
+	local u_hist   = {}
+	local function u_ttIndex(h1, h2)
+		return bit32.band(bit32.bxor(h1, bit32.rshift(h2, 11)), u_ttMask)
+	end
+
+	-- ── local search core (fallback engine) with vEval substituted ────────
 	local function v_u_237(p_u_121, p_u_122)
-		local v123 = v_u_120()
+		local v123    = v_u_120()
 		local v_u_124 = v123 + p_u_122.seconds
 		local v_u_125 = v123
 		local v_u_126 = 0
 		local v_u_127 = false
-		local v_u_128 = {}
-		local v_u_129 = {}
-		local v_u_130 = {}
-		local v_u_131 = {}
-		local v_u_132 = {}
-		local function v_u_134()
+		local cancelled = p_u_122.cancelled or function() return false end
+		local slice     = p_u_122.slice or 0.05
+		local rootSide  = p_u_121.side
+		local MATE      = 30000
+		local MATE_BOUND = 29000
+		local MAX_PLY   = 96
+
+		local moveBuf, scoreBuf = {}, {}
+		for i = 1, MAX_PLY + 2 do
+			moveBuf[i]  = {}
+			scoreBuf[i] = {}
+		end
+		local killerA, killerB = {}, {}
+
+		local function tick()
 			v_u_126 = v_u_126 + 1
-			if v_u_126 % 32 ~= 0 then return not v_u_127 end
-			local v133 = v_u_120()
-			if v133 - v_u_125 >= p_u_122.slice and v133 < v_u_124 then
-				task.wait()
-				v133 = v_u_120()
-				v_u_125 = v133
+			if v_u_126 % 256 ~= 0 then return not v_u_127 end
+			local now = v_u_120()
+			if now - v_u_125 >= slice and now < v_u_124 then
+				task.wait(); now = v_u_120(); v_u_125 = now
 			end
-			v_u_127 = v_u_124 <= v133 and true or p_u_122.cancelled()
+			v_u_127 = now >= v_u_124 or cancelled()
 			return not v_u_127
 		end
-		local function v_u_135()
-			return p_u_121.halfmove >= 100 and true or (p_u_121:repetitionCount() >= 3 and true or p_u_121:insufficientMaterial())
+
+		local function isDraw()
+			if p_u_121.halfmove >= 100 then return true end
+			if p_u_121.halfmove >= 4 and p_u_121:repetitionCount() >= 3 then return true end
+			return p_u_121:insufficientMaterial()
 		end
-		local function v_u_138(p136)
-			local v137
-			if p_u_121.board[v_u_114(p136)] == 0 and v_u_116(p136) ~= v_u_109.F_EP then
-				v137 = v_u_115(p136) == 0
-			else
-				v137 = false
+
+		local function isCap(mv)
+			if p_u_121.board[v_u_114(mv)] ~= 0 then return true end
+			if v_u_115(mv) ~= 0 then return true end
+			return v_u_116(mv) == v_u_109.F_EP
+		end
+
+		local function order(moves, scores, count, ttMove, ply)
+			local kA   = killerA[ply]
+			local kB   = killerB[ply]
+			local side = p_u_121.side
+			for i = 1, count do
+				local mv = moves[i]
+				local sc
+				if mv == ttMove then
+					sc = 3000000
+				elseif mv == kA then
+					sc = 2000000
+				elseif mv == kB then
+					sc = 1900000
+				elseif isCap(mv) then
+					local victim = v_u_117(p_u_121.board[v_u_114(mv)])
+					if v_u_116(mv) == v_u_109.F_EP then victim = v_u_109.PAWN end
+					sc = 1000000
+						+ (v_u_112[victim] or 0) * 16
+						+ (v_u_112[v_u_115(mv)] or 0)
+						- (v_u_112[v_u_117(p_u_121.board[v_u_113(mv)])] or 0)
+				else
+					sc = u_hist[mv * side] or 0
+				end
+				scores[i] = sc
 			end
-			return v137
 		end
-		local function v_u_148(p139, p140, p141)
-			local v142 = table.create(#p139)
-			for v143, v144 in ipairs(p139) do
-				local v145 = v_u_117(p_u_121.board[v_u_114(v144)])
-				if v_u_116(v144) == v_u_109.F_EP then v145 = v_u_109.PAWN end
-				local v146 = v_u_115(v144)
-				if v144 == p140 then
-					v142[v143] = 1000000
-				elseif v145 == 0 and v146 == 0 then
-					if v144 == v_u_130[p141] then
-						v142[v143] = 10000
-					elseif v144 == v_u_131[p141] then
-						v142[v143] = 9000
+
+		local function nextMove(moves, scores, from, count)
+			local best = from
+			for i = from+1, count do
+				if scores[i] > scores[best] then best = i end
+			end
+			if best ~= from then
+				moves[from], moves[best]   = moves[best],   moves[from]
+				scores[from], scores[best] = scores[best], scores[from]
+			end
+			return moves[from]
+		end
+
+		local function qsearch(alpha, beta, ply)
+			if not tick() then return 0 end
+			local me      = p_u_121.side
+			local inCheck = p_u_121:inCheck()
+			local standPat
+			if not inCheck then
+				standPat = vEval(p_u_121)
+				if standPat >= beta then return standPat end
+				if alpha < standPat then alpha = standPat end
+			end
+			if ply >= MAX_PLY then return standPat or vEval(p_u_121) end
+
+			local buf   = moveBuf[ply+1]
+			local sbuf  = scoreBuf[ply+1]
+			table.clear(buf); table.clear(sbuf)
+			local count = p_u_121:genPseudo(buf, false)
+
+			local n = 0
+			for i = 1, count do
+				local mv = buf[i]
+				if inCheck or isCap(mv) then
+					local victim = v_u_117(p_u_121.board[v_u_114(mv)])
+					if v_u_116(mv) == v_u_109.F_EP then victim = v_u_109.PAWN end
+					n = n + 1
+					buf[n] = mv
+					if victim == 0 and v_u_115(mv) == 0 then
+						sbuf[n] = 0
 					else
-						v142[v143] = v_u_129[v144 * p_u_121.side] or 0
+						sbuf[n] = 1000000
+							+ (v_u_112[victim] or 0) * 16
+							+ (v_u_112[v_u_115(mv)] or 0)
+							- (v_u_112[v_u_117(p_u_121.board[v_u_113(mv)])] or 0)
 					end
-				else
-					local v147 = v_u_117(p_u_121.board[v_u_113(v144)])
-					v142[v143] = 12000 + (v_u_112[v145] or 0) * 16 - (v_u_112[v147] or 0) + (v_u_112[v146] or 0)
 				end
 			end
-			return v142
-		end
-		local function v_u_158(p149, p150, p151)
-			local v152 = p151
-			for v153 = p151 + 1, #p149 do
-				if p150[v153] > p150[p151] then p151 = v153 end
+
+			local legal = 0
+			local best  = -32000
+			for i = 1, n do
+				local mv = nextMove(buf, sbuf, i, n)
+				if not inCheck then
+					local victim = v_u_117(p_u_121.board[v_u_114(mv)])
+					if v_u_116(mv) == v_u_109.F_EP then victim = v_u_109.PAWN end
+					if standPat + (v_u_112[victim] or 0) + 200 < alpha then break end
+				end
+				p_u_121:makeMove(mv)
+				local legal2 = not p_u_121:isAttacked(p_u_121.kingSq[me], -me)
+				local sc = nil
+				if legal2 then
+					legal = legal + 1
+					sc = -qsearch(-beta, -alpha, ply+1)
+				end
+				p_u_121:undoMove()
+				if v_u_127 then return 0 end
+				if sc then
+					if sc > best then best = sc end
+					if sc > alpha then
+						alpha = sc
+						if sc >= beta then return sc end
+					end
+				end
 			end
-			local v154 = p149[v152]; local v155 = p149[p151]
-			p149[p151] = v154; p149[v152] = v155
-			local v156 = p150[v152]; local v157 = p150[p151]
-			p150[p151] = v156; p150[v152] = v157
-			return p149[v152]
+			if inCheck and legal == 0 then return -MATE + ply end
+			if best > -32000 then return best end
+			return standPat or vEval(p_u_121)
 		end
-		local function v_u_178(p159, p160, p161, p162)
-			if not v_u_134() then return 0 end
-			local v163 = p_u_121:inCheck()
-			local v164
-			if v163 then
-				v164 = p_u_121:legalMoves()
-				if #v164 == 0 then return -30000 + p161 end
-			else
-				v164 = v_u_132[p161]
-				if v164 then table.clear(v164) else v164 = {}; v_u_132[p161] = v164 end
-				local v165 = p_u_121:genPseudo(v164, false)
-				local v166 = p_u_121.side
-				local v167 = false
-				for v168 = 1, v165 do
-					p_u_121:makeMove(v164[v168])
-					v167 = not p_u_121:isAttacked(p_u_121.kingSq[v166], -v166)
+
+		local function search(depth, alpha, beta, ply)
+			if not tick() then return 0 end
+			if isDraw() then return 0 end
+			if ply >= MAX_PLY then return vEval(p_u_121) end
+			if depth <= 0 then return qsearch(alpha, beta, ply) end
+
+			local key1 = p_u_121.h1
+			local key2 = p_u_121.h2 + p_u_121.halfmove * 2654435761
+			local idx   = u_ttIndex(key1, key2)
+			local ttMove = 0
+			if u_ttK1[idx] == key1 and u_ttK2[idx] == key2 then
+				ttMove = u_ttMove[idx]
+				if u_ttDepth[idx] >= depth then
+					local s = u_ttScore[idx]
+					if s > MATE_BOUND  then s = s - ply
+					elseif s < -MATE_BOUND then s = s + ply end
+					local f = u_ttFlag[idx]
+					if f == 0 or (f == 1 and s >= beta) or (f == 2 and s <= alpha) then
+						return s
+					end
+				end
+			end
+
+			local inCheck = p_u_121:inCheck()
+			if inCheck then depth = depth + 1 end
+
+			local buf   = moveBuf[ply+1]
+			local sbuf  = scoreBuf[ply+1]
+			table.clear(buf); table.clear(sbuf)
+			local count = p_u_121:genPseudo(buf, false)
+			order(buf, sbuf, count, ttMove, ply)
+
+			local alphaOrig  = alpha
+			local best       = -32000
+			local bestMove   = 0
+			local legal      = 0
+			local staticEval = nil
+			local me         = p_u_121.side
+
+			for i = 1, count do
+				if v_u_127 then return 0 end
+				local mv    = nextMove(buf, sbuf, i, count)
+				local quiet = not isCap(mv)
+				if depth == 1 and not inCheck and quiet and staticEval == nil then
+					staticEval = vEval(p_u_121)
+				end
+				p_u_121:makeMove(mv)
+				local legalMove = not p_u_121:isAttacked(p_u_121.kingSq[me], -me)
+				local sc = nil
+				if legalMove then
+					legal = legal + 1
+					local skip = depth == 1 and not inCheck and quiet and legal > 1
+						and staticEval ~= nil and staticEval + 150 <= alpha
+					if not skip then
+						if legal == 1 then
+							sc = -search(depth-1, -beta, -alpha, ply+1)
+						else
+							local r = 0
+							if quiet and depth >= 3 and legal >= 4 then
+								r = math.floor(0.75 + math.log(depth) * math.log(legal) / 2.25)
+								if r > depth-2 then r = depth-2 end
+								if r < 1 then r = 1 end
+							end
+							if r > 0 then
+								sc = -search(depth-1-r, -alpha-1, -alpha, ply+1)
+								if sc > alpha and not v_u_127 then
+									sc = -search(depth-1, -beta, -alpha, ply+1)
+								end
+							else
+								sc = -search(depth-1, -alpha-1, -alpha, ply+1)
+								if sc > alpha and sc < beta and not v_u_127 then
+									sc = -search(depth-1, -beta, -alpha, ply+1)
+								end
+							end
+						end
+					end
+				end
+				p_u_121:undoMove()
+				if v_u_127 then return 0 end
+				if sc then
+					if sc > best then best = sc; bestMove = mv end
+					if sc > alpha then
+						alpha = sc
+						if beta <= alpha then
+							if quiet then
+								if killerA[ply] ~= mv then
+									killerB[ply] = killerA[ply]
+									killerA[ply] = mv
+								end
+								local hidx = mv * me
+								local h = (u_hist[hidx] or 0) + depth*depth
+								if h > 8000 then h = 8000 end
+								u_hist[hidx] = h
+							end
+							break
+						end
+					end
+				end
+			end
+
+			if legal == 0 then
+				return inCheck and (-MATE + ply) or 0
+			end
+			if best == -32000 then best = alpha end
+
+			local flag = best <= alphaOrig and 2 or (best >= beta and 1 or 0)
+			local storeScore = best
+			if storeScore >  MATE_BOUND then storeScore = storeScore + ply
+			elseif storeScore < -MATE_BOUND then storeScore = storeScore - ply end
+			if u_ttK1[idx] ~= key1 or u_ttK2[idx] ~= key2 or (u_ttDepth[idx] or -1) <= depth then
+				u_ttK1[idx]=key1; u_ttK2[idx]=key2; u_ttMove[idx]=bestMove
+				u_ttScore[idx]=storeScore; u_ttDepth[idx]=depth; u_ttFlag[idx]=flag
+			end
+			return best
+		end
+
+		local function extractPv(move, maxLen)
+			local pv   = {}
+			local made = 0
+			for _ = 1, maxLen do
+				if not move or move == 0 then break end
+				local uci = p_u_121:moveToUci(move)
+				local me  = p_u_121.side
+				p_u_121:makeMove(move)
+				local ok = not p_u_121:isAttacked(p_u_121.kingSq[me], -me)
+				if not ok then p_u_121:undoMove(); break end
+				pv[#pv+1] = uci
+				made = made + 1
+				local k1  = p_u_121.h1
+				local k2  = p_u_121.h2 + p_u_121.halfmove * 2654435761
+				local tidx = u_ttIndex(k1, k2)
+				if u_ttK1[tidx] == k1 and u_ttK2[tidx] == k2 then
+					move = u_ttMove[tidx]
+				else
+					move = 0
+				end
+			end
+			for _ = 1, made do p_u_121:undoMove() end
+			return pv
+		end
+
+		local rootLegal = p_u_121:legalMoves()
+		if #rootLegal == 0 then
+			return {
+				["terminal"] = p_u_121:inCheck() and "Checkmate" or "Stalemate",
+				["nodes"]=0, ["depth"]=0, ["elapsed"]=0, ["lines"]={}
+			}
+		end
+		if isDraw() then
+			return { ["terminal"]="Draw", ["nodes"]=0, ["depth"]=0, ["elapsed"]=0, ["lines"]={} }
+		end
+
+		local rootMoves  = {}
+		local rootScores = {}
+		local rootCount  = #rootLegal
+		for i = 1, rootCount do rootMoves[i] = rootLegal[i] end
+		order(rootMoves, rootScores, rootCount, 0, 0)
+		for i = 1, rootCount do
+			p_u_121:makeMove(rootMoves[i])
+			local sc = -vEval(p_u_121)
+			p_u_121:undoMove()
+			rootScores[i] = sc
+		end
+
+		local maxDepth  = p_u_122.depth or 32
+		local lineCount = v_u_119(p_u_122.lines or 1, rootCount)
+		local bestMove  = rootMoves[1]
+		local bestScore = rootScores[1] or 0
+		for i = 2, rootCount do
+			if (rootScores[i] or -32000) > bestScore then
+				bestScore = rootScores[i]; bestMove = rootMoves[i]
+			end
+		end
+
+		local result = {
+			["best"]    = p_u_121:moveToUci(bestMove),
+			["score"]   = bestScore * rootSide,
+			["depth"]   = 0, ["nodes"]=0, ["elapsed"]=0, ["lines"]={}
+		}
+
+		for d = 1, maxDepth do
+			if v_u_120() >= v_u_124 or v_u_127 then break end
+			local a, b = -32000, 32000
+			if d >= 4 then
+				a = math.max(-32000, bestScore - 40)
+				b = math.min(32000,  bestScore + 40)
+			end
+
+			local iterBest, iterScore = nil, -32000
+			local iterList = {}
+			while true do
+				iterBest, iterScore = nil, -32000
+				iterList = {}
+				local iterAlpha = a
+				for i = 1, rootCount do
+					if v_u_127 then break end
+					local mv = nextMove(rootMoves, rootScores, i, rootCount)
+					p_u_121:makeMove(mv)
+					local sc
+					if i == 1 then
+						sc = -search(d-1, -b, -iterAlpha, 1)
+					else
+						sc = -search(d-1, -iterAlpha-1, -iterAlpha, 1)
+						if sc > iterAlpha and sc < b and not v_u_127 then
+							sc = -search(d-1, -b, -iterAlpha, 1)
+						end
+					end
 					p_u_121:undoMove()
-					if v167 then break end
+					if v_u_127 then break end
+					rootScores[i] = sc
+					iterList[#iterList+1] = { ["move"]=mv, ["score"]=sc }
+					if sc > iterScore then iterScore=sc; iterBest=mv end
+					if sc > iterAlpha then iterAlpha = sc end
+					if iterAlpha >= b then break end
 				end
-				if not v167 then return 0 end
-			end
-			if v_u_135() then return 0 end
-			if p161 >= 80 then return v_u_110.evaluate(p_u_121) end
-			if not v163 then
-				local v169 = v_u_110.evaluate(p_u_121)
-				if p160 <= v169 then return v169 end
-				p159 = v_u_118(p159, v169)
-				if p162 <= 0 then return p159 end
-				local v170 = 0
-				for _, v171 in ipairs(v164) do
-					if not v_u_138(v171) then v170 = v170 + 1; v164[v170] = v171 end
-				end
-				for v172 = #v164, v170 + 1, -1 do v164[v172] = nil end
-			end
-			local v173 = v_u_148(v164, nil, p161)
-			for v174 = 1, #v164 do
-				local v175 = v_u_158(v164, v173, v174)
-				local v176 = p_u_121.side
-				p_u_121:makeMove(v175)
-				local v177
-				if v163 or not p_u_121:isAttacked(p_u_121.kingSq[v176], -v176) then
-					v177 = -v_u_178(-p160, -p159, p161 + 1, p162 - 1)
+				if v_u_127 or iterBest == nil then break end
+				if iterScore <= a and a > -32000 then
+					b = a; a = math.max(-32000, a-200)
+				elseif iterScore >= b and b < 32000 then
+					a = b; b = math.min(32000, b+200)
 				else
-					v177 = nil
-				end
-				p_u_121:undoMove()
-				if v_u_127 then return 0 end
-				if v177 then
-					if p160 <= v177 then return v177 end
-					p159 = v_u_118(p159, v177)
-				end
-			end
-			return p159
-		end
-		local function v_u_207(p179, p180, p181, p182)
-			if p179 <= 0 then return v_u_178(p180, p181, p182, 10) end
-			if not v_u_134() then return 0 end
-			local v183 = p_u_121.h1
-			local v184 = p_u_121.h2
-			local v185 = p_u_121.halfmove
-			local v186 = bit32.band(v183, 65535)
-			local v187 = v_u_128[v186]
-			local v188 = p_u_121:repetitionCount()
-			if v187 and (v187.h1 ~= v183 or (v187.h2 ~= v184 or (v187.half ~= v185 or v188 > 1))) then v187 = nil end
-			if v187 and p179 <= v187.depth then
-				local v189 = v187.score
-				if v189 > 29000 then v189 = v189 - p182
-				elseif v189 < -29000 then v189 = v189 + p182 end
-				if v187.bound == 0 or v187.bound == 1 and p181 <= v189 or v187.bound == -1 and v189 <= p180 then
-					return v189
-				end
-			end
-			local v190 = p_u_121:inCheck()
-			local v191 = p_u_121:legalMoves()
-			if #v191 == 0 then return v190 and -30000 + p182 or 0 end
-			if v185 >= 100 or (v188 >= 3 or p_u_121:insufficientMaterial()) then return 0 end
-			local v192 = v_u_148
-			local v193 = v187 and v187.best or v187
-			local v194 = v192(v191, v193, p182)
-			local v195 = v191[1]
-			local v196 = p180
-			local v197 = -32000
-			for v198 = 1, #v191 do
-				local v199 = v_u_158(v191, v194, v198)
-				local v200 = v_u_138(v199)
-				p_u_121:makeMove(v199)
-				local v201 = nil
-				if v198 == 1 then
-					v201 = -v_u_207(p179 - 1, -p181, -v196, p182 + 1)
-				else
-					local v202 = p179 >= 3 and v198 >= 5 and (v200 and not (v190 or p_u_121:inCheck()))
-					if v202 then
-						v202 = v199 ~= v_u_130[p182] and p181 == v196 + 1
-					end
-					if v202 then
-						v201 = -v_u_207(p179 - 2, -v196 - 1, -v196, p182 + 1)
-					end
-					if not v_u_127 and (v201 == nil or v196 < v201) then
-						v201 = -v_u_207(p179 - 1, -v196 - 1, -v196, p182 + 1)
-						if not v_u_127 and (v196 < v201 and v201 < p181) then
-							v201 = -v_u_207(p179 - 1, -p181, -v196, p182 + 1)
-						end
-					end
-				end
-				p_u_121:undoMove()
-				if v_u_127 then return 0 end
-				if v197 < v201 then v195 = v199; v197 = v201 end
-				v196 = v_u_118(v196, v201)
-				if p181 <= v196 then
-					if v200 then
-						if v_u_130[p182] ~= v199 then
-							v_u_131[p182] = v_u_130[p182]
-							v_u_130[p182] = v199
-						end
-						local v204 = v199 * p_u_121.side
-						v_u_129[v204] = v_u_119(8000, (v_u_129[v204] or 0) + p179 * p179)
-					end
 					break
 				end
 			end
-			if v188 < 2 and (not v187 or v187.depth <= p179) then
-				local v205
-				if v197 > 29000 then v205 = v197 + p182
-				elseif v197 < -29000 then v205 = v197 - p182
-				else v205 = v197 end
-				local v206 = v_u_128[v186] or {}
-				v206.h1 = v183; v206.h2 = v184; v206.half = v185
-				v206.depth = p179; v206.best = v195; v206.score = v205
-				v206.bound = v197 <= p180 and -1 or (p181 <= v197 and 1 or 0)
-				v_u_128[v186] = v206
-			end
-			return v197
-		end
-		local function v213(p208, p209)
-			local v210 = {}
-			for _ = 1, p209 do
-				if not (p208 and table.find(p_u_121:legalMoves(), p208)) then break end
-				v210[#v210 + 1] = p_u_121:moveToUci(p208)
-				p_u_121:makeMove(p208)
-				local v212 = p_u_121.h1
-				p208 = v_u_128[bit32.band(v212, 65535)]
-				if p208 then
-					if p208.h1 == p_u_121.h1 and p208.h2 == p_u_121.h2 and p208.half == p_u_121.halfmove then
-						p208 = p208.best
-					else
-						p208 = false
-					end
+
+			if v_u_127 or iterBest == nil then break end
+			bestMove  = iterBest
+			bestScore = iterScore
+
+			table.sort(iterList, function(x,y) return x.score > y.score end)
+			for i = 2, #iterList do
+				if iterList[i].move == bestMove then
+					iterList[1], iterList[i] = iterList[i], iterList[1]; break
 				end
 			end
-			for _ = 1, #v210 do p_u_121:undoMove() end
-			return v210
-		end
-		local v214 = p_u_121:legalMoves()
-		if #v214 == 0 then
-			return {
-				["terminal"] = p_u_121:inCheck() and "Checkmate" or "Stalemate",
-				["nodes"] = 0, ["depth"] = 0, ["elapsed"] = 0, ["lines"] = {}
-			}
-		end
-		if v_u_135() then
-			return { ["terminal"] = "Draw", ["nodes"] = 0, ["depth"] = 0, ["elapsed"] = 0, ["lines"] = {} }
-		end
-		local v215 = p_u_121.side
-		local v216 = v_u_119(p_u_122.lines, #v214)
-		local v217 = v214[1]
-		local v218 = v_u_207
-		local v219 = v_u_127
-		local v220 = v_u_126
-		local v221 = -32000
-		for _, v222 in ipairs(v214) do
-			p_u_121:makeMove(v222)
-			local v223 = -v_u_110.evaluate(p_u_121)
-			p_u_121:undoMove()
-			if v221 < v223 then v217 = v222; v221 = v223 end
-		end
-		local v224 = {
-			["best"] = p_u_121:moveToUci(v217),
-			["score"] = v221 * v215,
-			["depth"] = 0, ["nodes"] = 0, ["elapsed"] = 0, ["lines"] = {}
-		}
-		for v225 = 1, p_u_122.depth do
-			if v_u_124 <= v_u_120() or p_u_122.cancelled() then break end
-			local v226 = v_u_148(v214, v217, 0)
-			local v227 = {}
-			for v228 = 1, #v214 do
-				local v229 = v_u_158(v214, v226, v228)
-				local v230 = v227[v216] and (v227[v216].score or -32000) or -32000
-				p_u_121:makeMove(v229)
-				local v231 = -v218(v225 - 1, -32000, -v230, 1)
-				p_u_121:undoMove()
-				if v219 then break end
-				if #v227 < v216 or v230 < v231 then
-					v227[#v227 + 1] = { ["move"] = v229, ["score"] = v231 }
-					table.sort(v227, function(p232, p233) return p232.score > p233.score end)
-					if v216 < #v227 then table.remove(v227) end
-				end
-			end
-			if v219 then break end
-			local v234 = {}
-			for _, v235 in ipairs(v227) do
-				v234[#v234 + 1] = {
-					["moves"] = v213(v235.move, v_u_119(v225, 12)),
-					["score"] = v235.score * v215
+
+			local lastLines = {}
+			for i = 1, math.min(lineCount, #iterList) do
+				lastLines[i] = {
+					["moves"] = extractPv(iterList[i].move, math.min(d, 12)),
+					["score"] = iterList[i].score * rootSide
 				}
 			end
-			v217 = v227[1].move
-			v224 = {
-				["best"] = p_u_121:moveToUci(v217),
-				["score"] = v227[1].score * v215,
-				["depth"] = v225, ["nodes"] = v220,
-				["elapsed"] = v_u_120() - v123, ["lines"] = v234
+
+			result = {
+				["best"]    = p_u_121:moveToUci(bestMove),
+				["score"]   = bestScore * rootSide,
+				["depth"]   = d,
+				["nodes"]   = v_u_126,
+				["elapsed"] = v_u_120() - v123,
+				["lines"]   = lastLines
 			}
-			if p_u_122.progress then p_u_122.progress(v224) end
-			if v_u_117(v227[1].score) > 29000 then break end
+			if p_u_122.progress then p_u_122.progress(result) end
+			if v_u_117(bestScore) > MATE_BOUND then break end
 		end
-		if p_u_122.cancelled() then return nil end
-		v224.nodes = v220
-		v224.elapsed = v_u_120() - v123
-		return v224
+
+		if cancelled() then return nil end
+		result.nodes   = v_u_126
+		result.elapsed = v_u_120() - v123
+		return result
 	end
+
+	-- ── rest of script (unchanged from base) ──────────────────────────────
 	local function v_u_246(p238, p239)
 		local v240 = v_u_109.new(p238)
 		for v241, v242 in ipairs(p239 or {}) do
@@ -320,1105 +644,963 @@ if game.PlaceId == 130878180532794 and (v108 and v107) then
 	end
 	local function v_u_267(p247, p248, p249)
 		local v250 = p249 or {}
-		local v251 = v250.strength or 100
-		local v252 = math.clamp(v251, 25, 100)
-		local v253 = v_u_237
+		local v252 = math.clamp(v250.strength or 100, 25, 100)
 		local v254 = v250.position or v_u_246(p247, p248)
 		local v255 = {}
-		v255.seconds = math.clamp(v250.seconds or 3, 0.05, 45)
-		v255.depth   = math.clamp(math.floor(v250.depth or 18), 1, 32)
-		local v261 = v252 < 100 and 3 or 1
-		v255.lines   = math.clamp(math.floor(v250.lines or 1), v261, 3)
-		v255.slice   = math.clamp(v250.slice or 0.007, 0.002, 0.014)
+		v255.seconds   = math.clamp(v250.seconds or 3, 0.05, 45)
+		v255.depth     = math.clamp(math.floor(v250.depth or 18), 1, 32)
+		v255.lines     = math.clamp(math.floor(v250.lines or 1), v252 < 100 and 3 or 1, 3)
+		v255.slice     = math.clamp(v250.slice or 0.05, 0.01, 0.1)
 		v255.cancelled = v250.cancelled or function() return false end
 		v255.progress  = v250.progress
-		local v263 = v253(v254, v255)
-		if v263 and (v252 < 100 and v_u_117(v263.score or 0) < 29000) then
+		local v263 = v_u_237(v254, v255)
+		if v263 and v252 < 100 and v_u_117(v263.score or 0) < 29000 then
 			local v264 = (100 - v252) * 3
 			local v265 = {}
 			for _, v266 in ipairs(v263.lines) do
-				if v_u_117(v266.score - v263.score) <= v264 then v265[#v265 + 1] = v266 end
+				if v_u_117(v266.score - v263.score) <= v264 then v265[#v265+1] = v266 end
 			end
-			if #v265 > 1 and math.random() < (100 - v252) / 75 then
+			if #v265 > 1 and math.random() < (100-v252)/75 then
 				v263.best = v265[math.random(#v265)].moves[1]
 			end
 		end
 		return v263
 	end
-	if ... == "engine-only" then
-		return v_u_267
-	else
-		local v268 = getgenv
-		local v_u_269 = type(v268) == "function" and getgenv() or _G
-		local v270 = v_u_269.NoicRoChessStandalone
-		local v_u_271 = {
-			["Preset"]          = "Max",
-			["Depth"]           = 32,
-			["ThinkTime"]       = 12,
-			["Strength"]        = 100,
-			["Lines"]           = 1,
-			["AutoPlay"]        = false,
-			["Hints"]           = true,
-			["AutoRematch"]     = false,
-			["SearchDelay"]     = 3,
-			["MinDelay"]        = 0,
-			["MaxDelay"]        = 0,
-			["ClockAware"]      = true,
-			["OpponentAnalysis"]= false,
-			["EngineAlerts"]    = false,
-			["AlertMinMoves"]   = 10,
-			["AlertMatchRate"]  = 90,
-			["PuzzleAutoSolve"] = false,
-			["ShowEvalBar"]     = true,
-		}
-		if v270 then
-			local v272 = v270.Settings
-			if type(v272) == "table" then
-				for v273, v274 in pairs(v_u_271) do
-					local v275 = v270.Settings[v273]
-					if type(v275) == type(v274) then v_u_271[v273] = v275 end
-				end
-			end
-		end
-		if v270 then
-			local v276 = v270.Unload
-			if type(v276) == "function" then pcall(v270.Unload) end
-		end
-		local v_u_277 = {
-			["Running"]     = true,
-			["Settings"]    = v_u_271,
-			["Connections"] = {},
-			["Generation"]  = 0,
-			["Analyse"]     = v_u_267,
-			["EvalBar"]     = nil,
-			-- alien gambit book: active whenever AutoPlay is on and playing white
-			["AlienGambitBook"] = {
-				[""]                                          = "e2e4",
-				["e2e4 c7c6"]                                 = "d2d4",
-				["e2e4 c7c6 d2d4 d7d5"]                      = "b1c3",
-				["e2e4 c7c6 d2d4 d7d5 b1c3 d5e4"]            = "f1c4",
-				["e2e4 c7c6 d2d4 d7d5 b1c3 d5e4 f1c4 g8f6"] = "e1g1",
-			},
-		}
-		local v_u_278 = Color3.fromRGB(159, 219, 102)
-		local v_u_279 = Color3.fromRGB(255, 156, 77)
-		local v_u_280 = { ["q"] = 5, ["r"] = 4, ["b"] = 3, ["n"] = 2 }
-		local v_u_281 = {}
-		local v_u_282 = {}
-		local v_u_283 = nil
-		local v_u_284 = nil
-		local v_u_285 = nil
-		local v_u_286 = nil
-		local v_u_287 = nil
-		local v_u_288 = nil
-		local v_u_289 = nil
-		local v_u_290 = nil
-		local v_u_291 = nil
-		local v_u_292 = false
-		local function v_u_294(p293)
-			if v_u_277.Status ~= p293 then
-				v_u_277.Status = p293
-				if v_u_284 then v_u_284:Set(p293) end
-			end
-		end
-		local function v_u_297()
-			local v_u_295 = v_u_277.OpponentMarkedBoard
-			v_u_277.OpponentMarkedBoard = nil
-			v_u_277.OpponentMarkedMove  = nil
-			if v_u_295 then
-				pcall(function() v_u_295:setArrow("noic-opponent-hint", nil) end)
-			end
-		end
-		local function v_u_301(p298)
-			if v_u_277.MarkedBoard then
-				local v_u_299 = v_u_277.MarkedBoard
-				v_u_277.MarkedBoard = nil
-				v_u_277.MarkedMove  = nil
-				pcall(function()
-					v_u_299:setArrow("noic-local-hint", nil)
-					v_u_299:setTint("noic-local-hint", nil)
-				end)
-			end
-			if not p298 then v_u_297() end
-		end
-		local function v_u_307()
-			v_u_277.Generation = v_u_277.Generation + 1
-			v_u_277.Result             = nil
-			v_u_277.ResultFen          = nil
-			v_u_277.AttemptedFen       = nil
-			v_u_277.OpponentResult     = nil
-			v_u_277.OpponentFen        = nil
-			v_u_277.OpponentAttemptedFen = nil
-			v_u_277.OpponentSample     = nil
-			v_u_277.LastReviewedReply  = nil
-			v_u_277.PuzzleAttemptedFen = nil
-			if v_u_287 then v_u_287:Set(v_u_271.OpponentAnalysis and "Waiting for opponent" or "Off") end
-			if v_u_288 then v_u_288:Set("") end
-			v_u_301()
-		end
-		local function v_u_313(p308)
-			local v_u_309 = v_u_111.board
-			if v_u_309 and p308 then
-				if v_u_277.MarkedBoard and v_u_277.MarkedBoard ~= v_u_309 then v_u_301() end
-				if v_u_277.MarkedBoard == v_u_309 and v_u_277.MarkedMove == p308 and
-					(v_u_309.arrows and v_u_309.arrows["noic-local-hint"]) then return end
-				local v_u_310 = v_u_109.algToIndex64(p308:sub(1, 2))
-				local v_u_311 = v_u_109.algToIndex64(p308:sub(3, 4))
-				if v_u_310 ~= nil and v_u_311 ~= nil then
-					if pcall(function()
-						v_u_309:setTint("noic-local-hint", v_u_310, v_u_278, 0.34)
-						v_u_309:setArrow("noic-local-hint", v_u_310, v_u_311, v_u_278, 0.15)
-					end) then
-						v_u_277.MarkedBoard = v_u_309
-						v_u_277.MarkedMove  = p308
-					end
-				end
-			end
-		end
-		local function v_u_319(p314)
-			if v_u_271.OpponentAnalysis and p314 and v_u_111.board then
-				local v_u_315 = v_u_111.board
-				if v_u_277.OpponentMarkedBoard ~= v_u_315 then v_u_297() end
-				if v_u_277.OpponentMarkedMove == p314 and
-					(v_u_315.arrows and v_u_315.arrows["noic-opponent-hint"]) then return end
-				local v_u_316 = v_u_109.algToIndex64(p314:sub(1, 2))
-				local v_u_317 = v_u_109.algToIndex64(p314:sub(3, 4))
-				if v_u_316 ~= nil and v_u_317 ~= nil then
-					if pcall(function()
-						v_u_315:setArrow("noic-opponent-hint", v_u_316, v_u_317, v_u_279, 0.1)
-					end) then
-						v_u_277.OpponentMarkedBoard = v_u_315
-						v_u_277.OpponentMarkedMove  = p314
-					end
-				end
-			end
-		end
-		local function v_u_323(p320)
-			local v321 = p320 and ((p320.kind == "bot" or p320.kind == "online") and
-				((p320.myColor == v_u_109.WHITE or p320.myColor == v_u_109.BLACK) and p320.engine))
-			if v321 then
-				v321 = type(p320.ucis) == "table" and p320.viewPly == #p320.ucis
-			end
-			return v321
-		end
-		local function v_u_326(p324)
-			local v325 = v_u_323(p324) and not p324.over
-			if v325 then v325 = p324:isMyTurn() end
-			return v325
-		end
-		local function v_u_330(p327)
-			if v_u_117(p327) <= 29000 then
-				return string.format("%+.2f", p327 / 100)
-			end
-			local v328 = p327 > 0 and "White" or "Black"
-			local v329 = (30000 - v_u_117(p327)) / 2
-			return v328 .. " mate " .. math.ceil(v329)
-		end
-		local function v_u_350(p331, p332)
-			if not v_u_271.EngineAlerts then return end
-			local v333 = v_u_277.OpponentSample
-			if not v333 or v333.Session ~= p331 or v333.Ply ~= p332 - 1 or
-				v333.Fullmove <= 6 or v333.LegalCount <= 1 or v333.Search.depth < 4 then return end
-			local v_u_334 = v_u_277.OpponentStats
-			if not v_u_334 or v_u_334.Session ~= p331 then
-				v_u_334 = { ["Session"] = p331, ["Samples"] = {}, ["Seen"] = {}, ["Notified"] = false }
-				v_u_277.OpponentStats = v_u_334
-			end
-			if v_u_334.Seen[p332] then return end
-			v_u_334.Seen[p332] = true
-			local v335 = p331.ucis[p332]
-			local v336 = v333.Search
-			local v337 = v335 == v336.best
-			if not v337 then
-				for _, v338 in ipairs(v336.lines) do
-					if v338.moves[1] == v335 then
-						v337 = v_u_118(0, (v336.score - v338.score) * v333.Side) <= 30
-						break
-					end
-				end
-			end
-			v_u_334.Samples[#v_u_334.Samples + 1] = v337
-			if #v_u_334.Samples > v_u_118(12, v_u_271.AlertMinMoves) then
-				table.remove(v_u_334.Samples, 1)
-			end
-			local v_u_339 = 0
-			for _, v340 in ipairs(v_u_334.Samples) do if v340 then v_u_339 = v_u_339 + 1 end end
-			v_u_334.Matches = v_u_339
-			v_u_334.Rate    = v_u_339 / #v_u_334.Samples * 100
-			if v_u_289 then
-				v_u_289:Set(string.format("Engine matches %d/%d (%d%%)",
-					v_u_339, #v_u_334.Samples, math.floor(v_u_334.Rate + 0.5)))
-			end
-			if not v_u_334.Notified and #v_u_334.Samples >= v_u_271.AlertMinMoves
-				and v_u_334.Rate >= v_u_271.AlertMatchRate then
-				local v345 = p331[p331.myColor == v_u_109.WHITE and "black" or "white"]
-				local v_u_346 = type(v345) ~= "table" or v345.display or (v345.name or "Opponent")
-				if pcall(function()
-					v_u_283:Notify({
-						["title"]    = "Engine-like play",
-						["content"]  = string.format(
-							"%s matched %d/%d analysed moves within 0.30 pawns. This pattern alone cannot establish cheating.",
-							tostring(v_u_346), v_u_339, #v_u_334.Samples),
-						["duration"] = 8
-					})
-				end) then
-					v_u_334.Notified = true
-				end
-			end
-		end
-		-- eval bar update helper
-		local function updateEvalBar(score, depth)
-			local eb = v_u_277.EvalBar
-			if not eb then return end
-			if not v_u_271.ShowEvalBar then return end
-			-- t: 0 = black winning, 1 = white winning
-			-- white fill grows from right, so Size.X.Scale = t
-			local t = math.clamp(math.atan(score / 400) / math.pi + 0.5, 0, 1)
-			TweenService:Create(eb.whiteFill, evalTweenInfo, {
-				Size = UDim2.new(t, 0, 1, 0)
-			}):Play()
-			eb.score.Text = v_u_330(score)
-			eb.depth.Text = "d" .. tostring(depth or 0)
-		end
-		local function v_u_357(p351)
-			v_u_277.Result = p351
-			if v_u_285 then
-				local nps = math.floor(p351.nodes / v_u_118(p351.elapsed, 0.001))
-				v_u_285:Set(string.format("Depth %d  |  %d nodes  |  %d n/s", p351.depth, p351.nodes, nps))
-				for v354, v355 in ipairs(v_u_282) do
-					local v356 = p351.lines[v354]
-					v355:Set(not v356 and "" or
-						v_u_330(v356.score) .. "   " ..
-						table.concat(v356.moves, " ", 1, v_u_119(5, #v356.moves)))
-				end
-			end
-			updateEvalBar(p351.score or 0, p351.depth)
-		end
-		local function v_u_361(p358)
-			local v359 = p358.clocks and p358.clocks[p358.myColor]
-			if type(v359) ~= "number" then return math.huge end
-			if type(p358.turnStart) == "number" then
-				v359 = v359 - (workspace:GetServerTimeNow() - p358.turnStart) * 1000
-			end
-			return v_u_118(0, v359 / 1000)
-		end
-		local function v_u_365(p362, p363, p364)
-			if v_u_326(p362) and v_u_111.session == p362 and p362.engine:getFen() == p363 then
-				if p362.engine:moveFromUci(p364) then
-					v_u_277.AttemptedFen = p363
-					v_u_294(
-						v_u_111.onBoardMove(
-							v_u_109.algToIndex64(p364:sub(1, 2)),
-							v_u_109.algToIndex64(p364:sub(3, 4)),
-							v_u_280[p364:sub(5)] or 0, false
-						) == true and ("Played " .. p364) or "Move rejected")
-				else
-					v_u_294("Move invalidated")
-				end
-			end
-		end
-		local function v_u_370(p366, p367)
-			local ok, pos = pcall(v_u_246, p366.startFen or v_u_109.START_FEN, table.clone(p366.ucis))
-			if ok and pos:getFen() == p367 then return pos end
-			return v_u_109.new(p367)
-		end
-		local function v_u_375(p371)
-			local v372 = p371 and ((p371.kind == "puzzle" or p371.kind == "rush") and p371.engine)
-			if v372 then
-				v372 = type(p371.ucis) == "table" and type(p371.pz) == "table" and p371.viewPly == #p371.ucis
-			end
-			return v372
-		end
-		local function v_u_377(p376)
-			if v_u_290 then v_u_290:Set(p376) end
-		end
-		function v_u_277.SolvePuzzle()
-			local v378 = v_u_111.session
-			if not v_u_375(v378) then v_u_377("Open a puzzle first"); return false end
-			if v378.pz.done or v378.pz.wrong or v378.over then
-				v_u_377(v378.pz.done and "Solved" or "Puzzle ended"); return false
-			end
-			v_u_277.Manual = false
-			v_u_307()
-			v_u_277.PuzzleRequest = v378
-			v_u_377("Ready to solve")
-			return true
-		end
-		local function v_u_395(p_u_379, p_u_380)
-			local v_u_381 = v_u_277.Generation
-			local v_u_382 = p_u_379.pz
-			local function v_u_385()
-				local bad = not v_u_277.Running
-					or v_u_277.Generation ~= v_u_381
-					or v_u_111.session ~= p_u_379
-					or p_u_379.pz ~= v_u_382
-					or p_u_379.over
-					or v_u_382.done or v_u_382.wrong or v_u_382.busy
-					or not p_u_379:isMyTurn()
-				if not bad then
-					if p_u_379.engine:getFen() == p_u_380 then
-						bad = not (v_u_271.PuzzleAutoSolve or v_u_277.PuzzleRequest == p_u_379)
-					else
-						bad = true
-					end
-				end
-				return bad
-			end
-			local v387 = type(v_u_382.sol) == "table" and v_u_382.sol[v_u_382.step] or false
-			local function v391(p388)
-				if type(p388) ~= "string" then return false end
-				local mv = p_u_379.engine:moveFromUci(p388)
-				return mv ~= nil and mv ~= 0
-			end
-			if not v391(v387) then
-				v_u_377("Searching for solution")
-				local v393 = v_u_267(p_u_380, nil, {
-					["position"]  = v_u_370(p_u_379, p_u_380),
-					["seconds"]   = v_u_271.ThinkTime,
-					["depth"]     = v_u_271.Depth,
-					["strength"]  = 100,
-					["lines"]     = 1,
-					["cancelled"] = v_u_385,
-					["progress"]  = function(p392)
-						if not v_u_385() then
-							v_u_357(p392)
-							v_u_377("Searching depth " .. p392.depth)
-							if v_u_271.Hints then v_u_313(p392.best) end
-						end
-					end
-				})
-				if not v393 or v_u_385() then return end
-				v_u_357(v393)
-				v387 = v393.best
-			end
-			if v_u_385() then return end
-			v_u_277.PuzzleAttemptedFen = p_u_380
-			if v391(v387) then
-				v_u_291:Set(v387)
-				v_u_377("Playing " .. v387)
-				local res = v_u_111.onBoardMove(
-					v_u_109.algToIndex64(v387:sub(1, 2)),
-					v_u_109.algToIndex64(v387:sub(3, 4)),
-					v_u_280[v387:sub(5)] or 0, false)
-				v_u_301()
-				v_u_377(res == true and "Waiting for puzzle response" or "Move rejected")
-			else
-				v_u_377("No legal solution found")
-			end
-		end
-		local function v_u_400(p396, p397, p398)
-			if p396.best then
-				v_u_277.OpponentResult = { ["Search"] = p396, ["Fen"] = p397, ["Ply"] = p398 }
-				v_u_287:Set(string.format("Best reply %s   |   Depth %d", p396.best, p396.depth))
-				local v399 = p396.lines[1] and p396.lines[1].moves or { p396.best }
-				v_u_288:Set(v_u_330(p396.score) .. "   " ..
-					table.concat(v399, " ", 1, v_u_119(5, #v399)))
-				v_u_319(p396.best)
-			end
-		end
-		local function v_u_404(p401, p402)
-			if v_u_271.OpponentAnalysis then
-				for _, v403 in ipairs(p401.lines) do
-					if v403.moves[1] == p401.best and v403.moves[2] then
-						v_u_287:Set("After " .. p401.best .. ", expect " .. v403.moves[2])
-						v_u_288:Set(v_u_330(v403.score) .. "   " ..
-							table.concat(v403.moves, " ", 2, v_u_119(5, #v403.moves)))
-						v_u_277.OpponentResult = {
-							["Ply"]      = p402 + 1,
-							["Expected"] = v403.moves[2],
-							["After"]    = p401.best
-						}
-						return
-					end
-				end
-			end
-		end
-		local function v_u_417(p_u_405, p_u_406)
-			local v_u_407 = v_u_277.Generation
-			local v_u_408 = #p_u_405.ucis
-			local function v_u_409()
-				return not v_u_277.Running
-					or v_u_407 ~= v_u_277.Generation
-					or not (v_u_271.OpponentAnalysis or v_u_271.EngineAlerts)
-					or v_u_111.session ~= p_u_405
-					or not v_u_323(p_u_405)
-					or p_u_405.over
-					or p_u_405:isMyTurn()
-					or #p_u_405.ucis ~= v_u_408
-					or p_u_405.engine:getFen() ~= p_u_406
-			end
-			local v410     = v_u_370(p_u_405, p_u_406)
-			local v_u_411  = #v410:legalMoves()
-			local v_u_412  = v410.fullmove
-			local v_u_413  = v410.side
-			if v_u_271.EngineAlerts and v_u_289 then
-				if v_u_412 <= 6 then v_u_289:Set("Opening moves excluded")
-				elseif v_u_411 <= 1 then v_u_289:Set("Forced move excluded")
-				elseif not v_u_277.OpponentStats then v_u_289:Set("Waiting for a depth-4 comparison") end
-			end
-			local function v415(p414)
-				if not v_u_409() then
-					v_u_400(p414, p_u_406, v_u_408)
-					if v_u_271.EngineAlerts and p414.depth >= 4 then
-						v_u_277.OpponentSample = {
-							["Session"]    = p_u_405,
-							["Ply"]        = v_u_408,
-							["Fullmove"]   = v_u_412,
-							["LegalCount"] = v_u_411,
-							["Side"]       = v_u_413,
-							["Search"]     = p414
-						}
-					end
-				end
-			end
-			local v416 = v_u_267(p_u_406, nil, {
-				["position"]  = v410,
-				["lines"]     = v_u_271.EngineAlerts and 3 or 1,
-				["seconds"]   = v_u_119(v_u_271.ThinkTime, 2),
-				["depth"]     = v_u_271.Depth,
-				["cancelled"] = v_u_409,
-				["progress"]  = v415
-			})
-			if v416 and not v_u_409() then
-				v415(v416)
-				v_u_277.OpponentFen = p_u_406
-			end
-		end
-		local function v_u_422(p418)
-			local v419 = v_u_277.OpponentResult
-			local v420 = #p418.ucis
-			v_u_350(p418, v420)
-			if v420 < 1 or v_u_277.LastReviewedReply == v420 then return end
-			v_u_277.LastReviewedReply = v420
-			if v419 and v419.Ply == v420 - 1 and (not v419.After or p418.ucis[v420 - 1] == v419.After) then
-				local v421 = v419.Expected or v419.Search.best
-				v_u_287:Set("Played " .. p418.ucis[v420] .. "   |   Expected " .. v421)
-			else
-				v_u_287:Set("Played " .. p418.ucis[v420])
-				v_u_288:Set("")
-			end
-		end
-		local function v_u_432(p_u_423, p_u_424)
-			local v_u_425 = v_u_277.Generation
-			local function v_u_426()
-				return not v_u_277.Running
-					or v_u_425 ~= v_u_277.Generation
-					or v_u_111.session ~= p_u_423
-					or not v_u_326(p_u_423)
-					or p_u_423.engine:getFen() ~= p_u_424
-			end
-			local v427 = v_u_271.ThinkTime
-			if v_u_271.ClockAware then
-				v427 = v_u_119(v427, v_u_118(0.05, v_u_361(p_u_423) / 18))
-			end
-			local v428 = v_u_120()
-			local v429 = v_u_271.MinDelay + math.random() * v_u_118(0, v_u_271.MaxDelay - v_u_271.MinDelay)
-			if v_u_271.ClockAware then
-				v429 = v_u_119(v429, v_u_361(p_u_423) * 0.12)
-			end
-			local v431 = v_u_267(p_u_424, nil, {
-				["position"]  = v_u_370(p_u_423, p_u_424),
-				["seconds"]   = v427,
-				["depth"]     = v_u_271.Depth,
-				["strength"]  = v_u_271.Strength,
-				["lines"]     = v_u_271.Lines,
-				["cancelled"] = v_u_426,
-				["progress"]  = function(p430)
-					if not v_u_426() then
-						v_u_357(p430)
-						if v_u_271.Hints then v_u_313(p430.best) end
-					end
-				end
-			})
-			if v431 and not v_u_426() then
-				v_u_357(v431)
-				v_u_277.ResultFen = p_u_424
-				-- alien gambit: active automatically whenever AutoPlay is on and playing white
-				if v_u_271.AutoPlay and p_u_423.myColor == v_u_109.WHITE and v431.best then
-					local key = table.concat(p_u_423.ucis, " ")
-					local bm  = v_u_277.AlienGambitBook[key]
-					if bm then
-						local mv = p_u_423.engine:moveFromUci(bm)
-						if mv and mv ~= 0 then
-							v431.best = bm
-						end
-					end
-				end
-				v_u_294(v431.best or v431.terminal or "No move")
-				if v_u_271.Hints and v431.best then v_u_313(v431.best) end
-				v_u_404(v431, #p_u_423.ucis)
-				if v_u_271.AutoPlay and v431.best then
-					while v_u_120() - v428 < v429 and v_u_271.AutoPlay and not v_u_426() do
-						task.wait(0.05)
-					end
-					if v_u_271.AutoPlay and not v_u_426() then
-						v_u_365(p_u_423, p_u_424, v431.best)
-					end
-				end
-			end
-		end
-		local function v_u_439(p_u_433, p_u_434)
-			if v_u_277.Busy then
-				v_u_294("Stop the current search first")
-				return
-			end
-			v_u_307()
-			v_u_277.Manual = true
-			v_u_277.Busy   = true
-			local v_u_435  = v_u_277.Generation
-			v_u_294("Analysing position")
-			task.spawn(function()
-				local ok, res = pcall(v_u_267, p_u_433, p_u_434, {
-					["seconds"]   = v_u_271.ThinkTime,
-					["depth"]     = v_u_271.Depth,
-					["lines"]     = v_u_271.Lines,
-					["cancelled"] = function()
-						return not v_u_277.Running or v_u_277.Generation ~= v_u_435
-					end,
-					["progress"]  = function(p436)
-						if v_u_277.Running and v_u_435 == v_u_277.Generation then
-							v_u_357(p436)
-						end
-					end
-				})
-				v_u_277.Busy = false
-				if v_u_277.Running and v_u_435 == v_u_277.Generation then
-					if ok and res then
-						v_u_357(res)
-						v_u_294(res.best or res.terminal or "No move")
-					elseif not ok then
-						v_u_294("Position search failed")
-						warn("[Noic RoChess] " .. tostring(res))
-					end
-				end
-			end)
-		end
-		local function v_u_455(p456)
-			local v441, v442, v443, v444, v445, v446 =
-				p456:match("^([prnbqkPRNBQK1-8/]+)%s+([wb])%s+([KQkq%-]+)%s+([a-h36%-]+)%s+(%d+)%s+(%d+)$")
-			if not (v441 and v442 and v443 and v445 and v446) then return false end
-			local v447 = string.split(v441, "/")
-			if #v447 ~= 8 or #v446 > 8 or #v445 > 8 or tonumber(v446) < 1 then return false end
-			if v443 ~= "-" and (v443 == "" or not v443:match("^K?Q?k?q?$")) then return false end
-			if v444 ~= "-" and not v444:match(v442 == "w" and "^[a-h]6$" or "^[a-h]3$") then return false end
-			local v448 = { ["K"] = 0, ["k"] = 0 }
-			for v449, v450 in ipairs(v447) do
-				local v451 = 0
-				for v452 = 1, #v450 do
-					local v453 = v450:sub(v452, v452)
-					v451 = v451 + (tonumber(v453) or 1)
-					if v448[v453] then v448[v453] = v448[v453] + 1 end
-					if (v449 == 1 or v449 == 8) and (v453 == "p" or v453 == "P") then return false end
-				end
-				if v451 ~= 8 then return false end
-			end
-			return v448.K == 1 and v448.k == 1
-		end
-		local function v_u_458(p456)
-			if type(setclipboard) == "function" and pcall(setclipboard, p456) then
-				v_u_294("Copied")
-			else
-				v_u_294("Clipboard unavailable")
-			end
-		end
-		local function v_u_461(p459)
-			if v_u_111.session == p459 and p459.over and not (v_u_111.searching or v_u_111.joining) then
-				if p459.kind == "online" then
-					v_u_111.newGame()
-				else
-					local side = p459.myColor == v_u_109.BLACK and "black" or "white"
-					v_u_111.startBotGame(p459.bot or v_u_111.selectedBot or "jasper", side)
-				end
-			end
-		end
-		function v_u_277.Unload()
-			if v_u_277.Running then
-				v_u_277.Running = false
-				v_u_307()
-				for _, c in ipairs(v_u_277.Connections) do c:Disconnect() end
-				if v_u_283 then pcall(v_u_283.Unload, v_u_283) end
-				if v_u_286 then
-					if type(v_u_286.Destroy) == "function" then
-						pcall(v_u_286.Destroy, v_u_286)
-					end
-				end
-				if v_u_269.NoicRoChessStandalone == v_u_277 then
-					v_u_269.NoicRoChessStandalone = nil
-				end
-			end
-		end
-		local v_u_464 = {
-			["Quick"]    = { ["Depth"]=10,  ["ThinkTime"]=0.6, ["Strength"]=100, ["Lines"]=1, ["MinDelay"]=0,   ["MaxDelay"]=0 },
-			["Balanced"] = { ["Depth"]=20,  ["ThinkTime"]=3,   ["Strength"]=85,  ["Lines"]=1, ["MinDelay"]=0.3, ["MaxDelay"]=1 },
-			["Max"]      = { ["Depth"]=32,  ["ThinkTime"]=12,  ["Strength"]=100, ["Lines"]=1, ["MinDelay"]=0,   ["MaxDelay"]=0 },
-		}
-		local function v_u_468(p465)
-			if not v_u_292 then
-				v_u_292 = true
-				v_u_271.Preset = p465
-				for v466, v467 in pairs(v_u_464[p465] or {}) do
-					v_u_271[v466] = v467
-					if v_u_281[v466] then v_u_281[v466]:Set(v467, true) end
-				end
-				v_u_292 = false
-				v_u_277.Manual = false
-				v_u_307()
-			end
-		end
-		local function v_u_472(p469, p470, p471)
-			if not v_u_292 and v_u_271[p469] ~= p470 then
-				v_u_271[p469] = p470
-				if p469 == "PuzzleAutoSolve" and not p470 then v_u_277.PuzzleRequest = nil end
-				if p469 == "MinDelay" and v_u_271.MaxDelay < p470 then
-					v_u_271.MaxDelay = p470
-					if v_u_281.MaxDelay then v_u_281.MaxDelay:Set(p470, true) end
-				elseif p469 == "MaxDelay" and p470 < v_u_271.MinDelay then
-					v_u_271.MinDelay = p470
-					if v_u_281.MinDelay then v_u_281.MinDelay:Set(p470, true) end
-				end
-				if p469 == "ShowEvalBar" then
-					local eb = v_u_277.EvalBar
-					if eb then eb.gui.Enabled = p470 end
-				end
-				if p471 then
-					v_u_271.Preset = "Custom"
-					if v_u_281.Preset then v_u_281.Preset:Set("Custom", true) end
-				end
-				v_u_277.Manual = false
-				v_u_307()
-			end
-		end
-		local function v_u_484()
-			local v473 = v_u_269.__NoicRoChessHideDiscord == true
-			if type(readfile) == "function" then
-				local ok, pref = pcall(function()
-					return v_u_105:JSONDecode(readfile("NoicHub_RoChess_preferences.json"))
-				end)
-				if ok and type(pref) == "table" then v473 = pref.hideDiscordPopup == true end
-			end
-			pcall(v_u_283.OpenDiscord, v_u_283, "https://discord.gg/MPrZfv753z", true)
-			if v473 then return end
-			local v_u_477 = v_u_283:ShowDiscordPrompt({
-				["invite"]          = "https://discord.gg/MPrZfv753z",
-				["title"]           = "Fuck noic!",
-				["content"]         = "Join my discord server, for more content",
-				["joinDelay"]       = 0,
-				["continueDelay"]   = 0
-			})
-			if v_u_477 and v_u_477._continue then
-				local v478 = v_u_477._continue.Parent.Parent.Parent.Parent
-				local v479 = Instance.new("TextButton")
-				v479.Name             = "DontShowAgain"
-				v479.Size             = UDim2.new(1, 0, 0, 28)
-				v479.LayoutOrder      = 5
-				v479.BackgroundColor3 = Color3.fromRGB(38, 38, 48)
-				v479.BorderSizePixel  = 0
-				v479.Text             = "Don't show again"
-				v479.TextColor3       = Color3.fromRGB(220, 220, 230)
-				v479.Font             = Enum.Font.GothamMedium
-				v479.TextSize         = 12
-				v479.Parent           = v478
-				table.insert(v_u_277.Connections, v479.Activated:Connect(function()
-					v_u_269.__NoicRoChessHideDiscord = true
-					if type(writefile) == "function" then
-						pcall(writefile, "NoicHub_RoChess_preferences.json",
-							v_u_105:JSONEncode({ ["hideDiscordPopup"] = true }))
-					end
-					v_u_477:Close()
-				end))
-			end
-		end
-		local function v530()
+	if ... == "engine-only" then return v_u_267 end
 
-local v485 = game:HttpGet("https://raw.githubusercontent.com/onyxuilibrary/onyx-ui/main/source.lua")
-
-			local v486, v487 = loadstring(v485, "OnyxUI")
-			assert(v486, v487)
-			v_u_286 = v486()
-			v_u_283 = v_u_286:CreateWindow({
-				["name"]          = "RoChess",
-				["subtitle"]      = "Noic Hub",
-				["toggleKey"]     = Enum.KeyCode.RightShift,
-				["mobile"]        = v_u_106.TouchEnabled or not v_u_106.KeyboardEnabled,
-				["discord"]       = "https://discord.gg/MPrZfv753z",
-				["configuration"] = {
-					["fileName"] = "NoicRoChessLuau",
-					["autoSave"] = false,
-					["autoLoad"] = false
-				}
-			})
-			local v488 = v_u_103.LocalPlayer:WaitForChild("PlayerGui")
-			if v_u_283._gui then
-				v_u_283._gui.Name         = "NoicRoChessStandalone"
-				v_u_283._gui.ResetOnSpawn = false
-				v_u_283._gui.Parent       = v488
+	local v268     = getgenv
+	local v_u_269  = type(v268)=="function" and getgenv() or _G
+	local v270     = v_u_269.NoicRoChessStandalone
+	local v_u_271  = {
+		["Preset"]="Max",["Depth"]=32,["ThinkTime"]=12,["Strength"]=100,
+		["Lines"]=1,["AutoPlay"]=false,["Hints"]=true,["AutoRematch"]=false,
+		["SearchDelay"]=3,["MinDelay"]=0,["MaxDelay"]=0,["ClockAware"]=true,
+		["OpponentAnalysis"]=false,["EngineAlerts"]=false,["AlertMinMoves"]=10,
+		["AlertMatchRate"]=90,["PuzzleAutoSolve"]=false,
+		["UnlockCosmetics"]=true,
+	}
+	if v270 then
+		local s = v270.Settings
+		if type(s)=="table" then
+			for k,v in pairs(v_u_271) do
+				if type(s[k])==type(v) then v_u_271[k]=s[k] end
 			end
-
-			-- ── horizontal eval bar (top of screen, left=black, right=white) ──
-			local evalGui = Instance.new("ScreenGui")
-			evalGui.Name           = "NoicRoChessEval"
-			evalGui.ResetOnSpawn   = false
-			evalGui.IgnoreGuiInset = false   -- respects topbar; bar sits at top of safe area
-			evalGui.DisplayOrder   = 10
-			evalGui.Enabled        = v_u_271.ShowEvalBar
-			evalGui.Parent         = v488
-
-			-- outer container: full width, 14px tall, flush to top
-			local barOuter = Instance.new("Frame")
-			barOuter.Size             = UDim2.new(1, 0, 0, 14)
-			barOuter.Position         = UDim2.new(0, 0, 0, 0)
-			barOuter.BackgroundColor3 = Color3.fromRGB(28, 28, 28)   -- black side background
-			barOuter.BorderSizePixel  = 0
-			barOuter.ClipsDescendants = true
-			barOuter.Parent           = evalGui
-
-			-- white fill: anchored to right edge, grows leftward as white gains
-			local whiteFill = Instance.new("Frame")
-			whiteFill.AnchorPoint      = Vector2.new(1, 0)
-			whiteFill.Size             = UDim2.new(0.5, 0, 1, 0)   -- default = equal
-			whiteFill.Position         = UDim2.new(1, 0, 0, 0)
-			whiteFill.BackgroundColor3 = Color3.fromRGB(230, 230, 230)
-			whiteFill.BorderSizePixel  = 0
-			whiteFill.Parent           = barOuter
-
-			-- centre divider
-			local divider = Instance.new("Frame")
-			divider.Size             = UDim2.new(0, 1, 1, 0)
-			divider.Position         = UDim2.new(0.5, 0, 0, 0)
-			divider.BackgroundColor3 = Color3.fromRGB(80, 80, 80)
-			divider.BorderSizePixel  = 0
-			divider.ZIndex           = 2
-			divider.Parent           = barOuter
-
-			-- score label (left side, inside bar)
-			local scoreLbl = Instance.new("TextLabel")
-			scoreLbl.Size                   = UDim2.new(0, 70, 1, 0)
-			scoreLbl.Position               = UDim2.new(0, 4, 0, 0)
-			scoreLbl.BackgroundTransparency = 1
-			scoreLbl.TextColor3             = Color3.fromRGB(200, 200, 200)
-			scoreLbl.TextSize               = 10
-			scoreLbl.Font                   = Enum.Font.GothamMedium
-			scoreLbl.Text                   = "+0.00"
-			scoreLbl.TextXAlignment         = Enum.TextXAlignment.Left
-			scoreLbl.ZIndex                 = 3
-			scoreLbl.Parent                 = barOuter
-
-			-- depth label (right side, inside bar)
-			local depthLbl = Instance.new("TextLabel")
-			depthLbl.Size                   = UDim2.new(0, 40, 1, 0)
-			depthLbl.Position               = UDim2.new(1, -44, 0, 0)
-			depthLbl.BackgroundTransparency = 1
-			depthLbl.TextColor3             = Color3.fromRGB(120, 120, 120)
-			depthLbl.TextSize               = 10
-			depthLbl.Font                   = Enum.Font.Gotham
-			depthLbl.Text                   = "d0"
-			depthLbl.TextXAlignment         = Enum.TextXAlignment.Right
-			depthLbl.ZIndex                 = 3
-			depthLbl.Parent                 = barOuter
-
-			v_u_277.EvalBar = { whiteFill = whiteFill, score = scoreLbl, depth = depthLbl, gui = evalGui }
-
-			-- patch Unload to destroy the bar
-			local _origUnload = v_u_277.Unload
-			function v_u_277.Unload()
-				if v_u_277.EvalBar then
-					pcall(function() v_u_277.EvalBar.gui:Destroy() end)
-					v_u_277.EvalBar = nil
-				end
-				_origUnload()
-			end
-			-- ─────────────────────────────────────────────────────────────────
-
-			local v_u_489 = v_u_283.Unload
-			function v_u_283.Unload(p490)
-				if not v_u_277.Running then return v_u_489(p490) end
-				v_u_277.Unload()
-			end
-			v_u_283.Destroy = v_u_283.Unload
-
-			-- ── tabs ──────────────────────────────────────────────────────────
-			local v491 = v_u_283:CreateTab({ ["name"] = "Play" })
-			local v492 = v491:CreateSection({ ["name"] = "Engine", ["side"] = "left" })
-			local v493 = v491:CreateSection({ ["name"] = "Timing", ["side"] = "right" })
-
-			local function v498(section, label, key)
-				v_u_281[key] = section:CreateToggle({
-					["name"]     = label,
-					["value"]    = v_u_271[key],
-					["callback"] = function(val) v_u_472(key, val == true) end
-				})
-			end
-
-			local function v509Ex(section, label, key, lo, hi, step, suffix, isDirty)
-				v_u_281[key] = section:CreateSlider({
-					["name"]      = label,
-					["range"]     = { lo, hi },
-					["value"]     = v_u_271[key],
-					["increment"] = step,
-					["suffix"]    = suffix or "",
-					["callback"]  = function(val, dragging)
-						if not dragging then v_u_472(key, val, isDirty) end
-					end
-				})
-				section:CreateInput({
-					["name"]        = label .. "  [" .. lo .. " \xe2\x80\x93 " .. hi .. "]",
-					["placeholder"] = tostring(v_u_271[key]),
-					["callback"]    = function(raw)
-						local n = tonumber(raw)
-						if not n then return end
-						local steps   = math.round((hi - lo) / step)
-						local idx     = math.clamp(math.round((n - lo) / step), 0, steps)
-						local snapped = lo + idx * step
-						v_u_281[key]:Set(snapped)
-						v_u_472(key, snapped, isDirty)
-					end
-				})
-			end
-
-			v_u_281.Preset = v492:CreateDropdown({
-				["name"]     = "Preset",
-				["options"]  = { "Quick", "Balanced", "Max", "Custom" },
-				["value"]    = v_u_271.Preset,
-				["callback"] = v_u_468
-			})
-			v498(v492, "Auto play  (Alien Gambit vs Caro-Kann when White)", "AutoPlay")
-			v498(v492, "Board hints", "Hints")
-			v509Ex(v492, "Depth limit", "Depth",    1,   32,  1,   "",  true)
-			v509Ex(v492, "Strength",    "Strength", 25,  100, 1,   "%", true)
-			v509Ex(v493, "Think time",  "ThinkTime", 0.1, 45, 0.1, "s", true)
-			v498(v493, "Clock-aware search", "ClockAware")
-			v509Ex(v493, "Min delay",      "MinDelay",    0, 30, 0.1, "s", true)
-			v509Ex(v493, "Max delay",      "MaxDelay",    0, 30, 0.1, "s", true)
-			v498(v493, "Auto search new game", "AutoRematch")
-			v509Ex(v493, "New game delay", "SearchDelay", 1, 20, 1, "s")
-			v_u_284 = v492:CreateLabel(v_u_277.Status or "Ready")
-
-			local v510 = v_u_283:CreateTab({ ["name"] = "Puzzle" })
-			local v511 = v510:CreateSection({ ["name"] = "Solver",         ["side"] = "left" })
-			local v512 = v510:CreateSection({ ["name"] = "Current puzzle", ["side"] = "right" })
-			v498(v511, "Auto solve", "PuzzleAutoSolve")
-			v511:CreateButton({ ["name"] = "Solve current puzzle", ["callback"] = v_u_277.SolvePuzzle })
-			v511:CreateButton({
-				["name"]     = "Stop solving",
-				["callback"] = function()
-					v_u_281.PuzzleAutoSolve:Set(false)
-					v_u_277.PuzzleRequest = nil
-					v_u_307()
-					v_u_377("Stopped")
-				end
-			})
-			v_u_290 = v512:CreateLabel("Open a puzzle")
-			v_u_291 = v512:CreateLabel("")
-
-			local v513 = v_u_283:CreateTab({ ["name"] = "Analysis" })
-			local v514 = v513:CreateSection({ ["name"] = "Position",        ["side"] = "left" })
-			local v515 = v513:CreateSection({ ["name"] = "Candidate lines", ["side"] = "right" })
-			local v_u_516 = ""
-			v514:CreateInput({
-				["name"]        = "FEN",
-				["placeholder"] = "Paste a position",
-				["callback"]    = function(p517) v_u_516 = p517 end
-			})
-			v514:CreateButton({
-				["name"]     = "Analyse FEN",
-				["callback"] = function()
-					local fen = v_u_516:match("^%s*(.-)%s*$")
-					if v_u_455(fen) then v_u_439(fen)
-					else v_u_294("Enter a valid FEN") end
-				end
-			})
-			v514:CreateButton({
-				["name"]     = "Analyse board",
-				["callback"] = function()
-					local sess = v_u_111.session
-					if sess and sess.engine then
-						local ply = sess.viewPly or #(sess.ucis or {})
-						local moves = table.create(ply)
-						for i = 1, ply do moves[i] = sess.ucis[i] end
-						v_u_439(sess.startFen or v_u_109.START_FEN, moves)
-					end
-				end
-			})
-			v514:CreateButton({
-				["name"]     = "Stop search",
-				["callback"] = function() v_u_307(); v_u_277.Manual = true; v_u_294("Stopped") end
-			})
-			v514:CreateButton({
-				["name"]     = "Resume analysis",
-				["callback"] = function() v_u_277.Manual = false; v_u_307() end
-			})
-			v514:CreateButton({
-				["name"]     = "Copy FEN",
-				["callback"] = function()
-					local sess = v_u_111.session
-					if sess and sess.engine then v_u_458(sess.engine:getFen()) end
-				end
-			})
-			-- eval bar toggle lives here
-			v498(v514, "Show evaluation bar", "ShowEvalBar")
-
-			v509Ex(v515, "Candidate count", "Lines", 1, 3, 1)
-			v_u_285 = v515:CreateLabel("Search idle")
-			for i = 1, 3 do v_u_282[i] = v515:CreateLabel("") end
-			v515:CreateButton({
-				["name"]     = "Copy variations",
-				["callback"] = function()
-					local lines = {}
-					for _, v526 in ipairs(v_u_277.Result and v_u_277.Result.lines or {}) do
-						lines[#lines + 1] = v_u_330(v526.score) .. "  " .. table.concat(v526.moves, " ")
-					end
-					if #lines > 0 then v_u_458(table.concat(lines, "\n")) end
-				end
-			})
-			local v527 = v513:CreateSection({ ["name"] = "Opponent", ["side"] = "right" })
-			v498(v527, "Opponent analysis", "OpponentAnalysis")
-			v_u_287 = v527:CreateLabel(v_u_271.OpponentAnalysis and "Waiting for opponent" or "Off")
-			v_u_288 = v527:CreateLabel("")
-			local v528 = v513:CreateSection({ ["name"] = "Move-pattern alerts", ["side"] = "left" })
-			v498(v528, "Engine-like play alerts", "EngineAlerts")
-			v509Ex(v528, "Minimum analysed moves", "AlertMinMoves", 8,  30,  1)
-			v509Ex(v528, "Match threshold",        "AlertMatchRate", 80, 100, 1, "%")
-			v_u_289 = v528:CreateLabel("Waiting for analysed moves")
-
-			local v529 = v_u_283:CreateTab({ ["name"] = "Hub" }):CreateSection("RoChess")
-			v529:CreateLabel("Local Luau engine")
-			v529:CreateLabel("Menu key: Right Shift")
-			v529:CreateButton({
-				["name"]     = "Join Discord",
-				["callback"] = function() v_u_283:OpenDiscord("https://discord.gg/MPrZfv753z") end
-			})
-			v529:CreateButton({ ["name"] = "Unload", ["callback"] = v_u_277.Unload })
 		end
+		if type(v270.Unload)=="function" then pcall(v270.Unload) end
+	end
 
-		local v531, v532 = pcall(v530)
-		if v531 then
-			task.defer(function()
-				if v_u_277.Running then pcall(v_u_484) end
-			end)
-			task.spawn(function()
-				local v_u_533, v_u_534, v_u_535 = nil, nil, nil
-				while v_u_277.Running do
-					local ok, err = pcall(function()
-						local v536 = v_u_111.session
-						if v_u_534 ~= v536 then
-							v_u_534 = v536
-							v_u_533 = nil
-							v_u_535 = false
-							v_u_277.OpponentStats = nil
-							if v_u_289 then v_u_289:Set("Waiting for analysed moves") end
-							if v_u_277.PuzzleRequest ~= v536 then v_u_277.PuzzleRequest = nil end
-							if not v_u_277.Manual then v_u_307() end
-						end
-						if v_u_323(v536) and v536.over and v_u_271.AutoRematch
-							and not (v_u_277.Manual or v_u_111.searching or v_u_111.joining) then
-							v_u_533 = v_u_533 or v_u_120()
-							if not v_u_535 and not v_u_277.Busy and v_u_120() - v_u_533 >= v_u_271.SearchDelay then
-								v_u_535 = true
-								v_u_461(v536)
-								return
-							end
-						else
-							v_u_533 = nil
-						end
-						if v_u_277.Manual or v_u_277.Busy then return end
-						if v_u_375(v536) then
-							local pz = v536.pz
-							if pz.done or pz.wrong or v536.over then
-								v_u_277.PuzzleRequest = nil
-								v_u_301()
-								v_u_377(pz.done and "Solved" or "Puzzle ended")
-								v_u_294(pz.done and "Puzzle solved" or "Puzzle ended")
-								return
-							elseif v_u_271.PuzzleAutoSolve or v_u_277.PuzzleRequest == v536 then
-								if pz.busy or not v536:isMyTurn() then
-									v_u_377("Waiting for opponent"); return
-								end
-								local fen = v536.engine:getFen()
-								if v_u_277.PuzzleAttemptedFen ~= fen then
-									v_u_277.Busy = true
-									local pok, perr = pcall(v_u_395, v536, fen)
-									v_u_277.Busy = false
-									if not pok then
-										v_u_277.PuzzleAttemptedFen = fen
-										v_u_377("Solver error")
-										warn("[Noic RoChess] " .. tostring(perr))
-									end
-								end
-							else
-								v_u_301(); v_u_377("Ready"); v_u_294("Puzzle ready"); return
-							end
-						elseif v_u_323(v536) then
-							if v536.over then
-								v_u_301()
-								if (v_u_271.OpponentAnalysis or v_u_271.EngineAlerts)
-									and v536.engine.side == v536.myColor then
-									v_u_422(v536)
-								end
-								v_u_294("Game over"); return
-							end
-							local fen = v536.engine:getFen()
-							if v536:isMyTurn() then
-								v_u_297()
-								if v_u_271.OpponentAnalysis or v_u_271.EngineAlerts then v_u_422(v536) end
-								if v_u_271.AutoPlay or v_u_271.Hints then
-									if v_u_277.ResultFen == fen then
-										if v_u_271.Hints and v_u_277.Result then v_u_313(v_u_277.Result.best) end
-										return
-									elseif v_u_277.AttemptedFen ~= fen then
-										v_u_277.Busy = true
-										v_u_294("Searching")
-										local sok, serr = pcall(v_u_432, v536, fen)
-										v_u_277.Busy = false
-										if not sok then
-											v_u_277.AttemptedFen = fen
-											v_u_294("Search error")
-											warn("[Noic RoChess] " .. tostring(serr))
-										end
-									end
-								else
-									v_u_301(); v_u_294("Ready"); return
-								end
-							else
-								v_u_301(true)
-								v_u_294("Opponent's turn")
-								local oRes = v_u_277.OpponentResult
-								if not v_u_271.OpponentAnalysis or not oRes or oRes.Fen ~= fen then v_u_297() end
-								if v_u_271.OpponentAnalysis and oRes and oRes.Fen == fen then
-									v_u_319(oRes.Search.best)
-								end
-								if (v_u_271.OpponentAnalysis or v_u_271.EngineAlerts)
-									and v_u_277.OpponentFen ~= fen and v_u_277.OpponentAttemptedFen ~= fen then
-									if not v_u_277.OpponentResult or v_u_277.OpponentResult.Ply ~= #v536.ucis then
-										v_u_287:Set("Analysing opponent"); v_u_288:Set("")
-									end
-									v_u_277.Busy = true
-									local aok, aerr = pcall(v_u_417, v536, fen)
-									v_u_277.Busy = false
-									if not aok then
-										v_u_277.OpponentAttemptedFen = fen
-										v_u_287:Set("Opponent search failed")
-										warn("[Noic RoChess] " .. tostring(aerr))
-									end
-								end
-								return
-							end
-						else
-							v_u_301(); v_u_294("Ready"); return
-						end
-					end)
-					if not ok then
-						warn("[Noic RoChess] " .. tostring(err))
-						task.wait(1)
-					end
-					task.wait(0.15)
-				end
-			end)
-			print("[Noic RoChess]")
+	-- ── stockfish.online primary engine, local luau search as fallback ────
+	local SF_URL       = "https://stockfish.online/api/s/v2.php"
+	-- FILL: "evaluation" POV isn't in the docs. analyse a position where black is
+	-- clearly winning with black to move: if the panel shows a positive score, set false.
+	local SF_WHITE_POV = true
+	local sfFails, sfMuteUntil = 0, 0
+	local v_u_267Local = v_u_267
+
+	local function sfRemote(pos, depth)
+		local url = SF_URL .. "?fen=" .. v_u_105:UrlEncode(pos:getFen()) .. "&depth=" .. depth
+		local body = game:HttpGet(url)
+		local d = v_u_105:JSONDecode(body)
+		if type(d) ~= "table" or d.success ~= true then
+			error("sf: " .. tostring(body):sub(1, 120))
+		end
+		local best = tostring(d.bestmove):match("bestmove%s+(%S+)")
+		if not best then error("sf: no bestmove") end
+		local score
+		if type(d.mate) == "number" then
+			-- docs: mate > 0 = white mating, < 0 = black mating; 0 = already mated
+			local sign = d.mate >= 0 and 1 or -1
+			score = sign * (30000 - 2 * math.abs(d.mate))
 		else
-			v_u_277.Unload()
-			warn("[Noic RoChess] Menu failed: " .. tostring(v532))
+			local cp = math.floor((tonumber(d.evaluation) or 0) * 100)
+			score = SF_WHITE_POV and cp or cp * pos.side
+		end
+		local pv = {}
+		for m in tostring(d.continuation or best):gmatch("%S+") do pv[#pv + 1] = m end
+		if #pv == 0 then pv[1] = best end
+		return best, score, pv
+	end
+
+	v_u_267 = function(p247, p248, p249)
+		local o = p249 or {}
+		local useRemote = v_u_271.AutoPlay
+			and (o.strength or 100) >= 100
+			and math.floor(o.lines or 1) <= 1
+			and v_u_120() >= sfMuteUntil
+		if useRemote then
+			local ok, res = pcall(function()
+				local pos = o.position or v_u_246(p247, p248)
+				if #pos:legalMoves() == 0 then return nil end -- terminal: local handles it
+				local t0 = v_u_120()
+				local depth = math.clamp(math.floor(o.depth or 15), 1, 15)
+				local best, score, pv = sfRemote(pos, depth)
+				if o.cancelled and o.cancelled() then return { cancelled = true } end
+				local mv = pos:moveFromUci(best)
+				if not mv or mv == 0 then error("sf: illegal move " .. best) end
+				return {
+					best = best, score = score, depth = depth, nodes = 0,
+					elapsed = v_u_120() - t0,
+					lines = { { moves = pv, score = score } },
+				}
+			end)
+			if ok and res then
+				sfFails = 0
+				if res.cancelled then return nil end
+				if o.progress then o.progress(res) end
+				return res
+			elseif not ok then
+				sfFails = sfFails + 1
+				warn("[Noic RoChess] remote engine: " .. tostring(res))
+				if sfFails >= 3 then sfFails = 0; sfMuteUntil = v_u_120() + 60 end
+			end
+		end
+		return v_u_267Local(p247, p248, p249)
+	end
+
+	-- ── cosmetics unlock (client-side visuals, equips persist to disk) ────
+	local Cos = { enabled = false }
+	do
+		local g = (getgenv and getgenv()) or _G
+		local FILE = "rochess_cosmetics.json"
+		local CosData, Shop
+		local ids = {}
+
+		local function saveEq(t)
+			if type(writefile) ~= "function" or type(t) ~= "table" then return end
+			pcall(function() writefile(FILE, v_u_105:JSONEncode(t)) end)
+		end
+		local function loadEq()
+			if type(isfile) ~= "function" or type(readfile) ~= "function" then return nil end
+			local ok, raw = pcall(function()
+				if isfile(FILE) then return readfile(FILE) end
+			end)
+			if ok and type(raw) == "string" and raw ~= "" then
+				local ok2, dec = pcall(function() return v_u_105:JSONDecode(raw) end)
+				if ok2 and type(dec) == "table" then return dec end
+			end
+			return nil
+		end
+		local function ready()
+			if CosData and Shop then return true end
+			pcall(function()
+				CosData = require(v108:WaitForChild("Cosmetics", 5))
+				Shop    = require(v107:WaitForChild("Shop", 5))
+				require(v107:WaitForChild("Session", 5))
+			end)
+			return CosData ~= nil and Shop ~= nil
+		end
+		-- equipped set: live profile first, then the saved file wins
+		local function desiredEq()
+			if type(g.RoChessDesiredEq) ~= "table" then
+				local t = {}
+				local cur = (v_u_111.cos and v_u_111.cos.eq)
+					or (v_u_111.profile and v_u_111.profile.cos and v_u_111.profile.cos.eq)
+				if type(cur) == "table" then for k, v in pairs(cur) do t[k] = v end end
+				if type(v_u_111.settings) == "table" and type(v_u_111.settings.theme) == "string" then
+					t.board = v_u_111.settings.theme
+				end
+				local disk = loadEq()
+				if disk then for k, v in pairs(disk) do t[k] = v end end
+				g.RoChessDesiredEq = t
+			end
+			return g.RoChessDesiredEq
+		end
+		-- originals captured once per executor session so reloads never stack hooks
+		local function capture()
+			g.RoChessCosOrig = g.RoChessCosOrig or {}
+			local o = g.RoChessCosOrig
+			if o.done then return o end
+			o.done = true
+			if debug and debug.getupvalue then
+				if type(Shop.equip) == "function" then
+					local ok, fn = pcall(debug.getupvalue, Shop.equip, 2)
+					if ok and type(fn) == "function" then o.equipUp = fn end
+				end
+				if type(v_u_111.handlers) == "table" and type(v_u_111.handlers.profile) == "function" then
+					local ok, fn = pcall(debug.getupvalue, v_u_111.handlers.profile, 2)
+					if ok and type(fn) == "function" then o.profileUp = fn end
+				end
+			end
+			o.realSet    = o.equipUp or v_u_111.setCos
+			o.setCos     = v_u_111.setCos
+			o.request    = v_u_111.request
+			o.loadoutFor = v_u_111.loadoutFor
+			o.setSession = v_u_111.setSession
+			o.owns, o.isVip, o.isElite = v_u_111.owns, v_u_111.isVip, v_u_111.isElite
+			if type(v_u_111.profile) == "table" then
+				o.vip, o.elite = v_u_111.profile.vip, v_u_111.profile.elite
+			end
+			return o
+		end
+		local function wrapSetCos(tbl)
+			local o = g.RoChessCosOrig
+			local S = desiredEq()
+			local c = type(tbl) == "table" and tbl or {}
+			c.inv = table.clone(ids)
+			if type(c.eq) ~= "table" then c.eq = {} end
+			for k, v in pairs(S) do c.eq[k] = v end
+			if type(S.board) == "string" and type(v_u_111.settings) == "table" then
+				v_u_111.settings.theme = S.board
+				if type(v_u_111.applySettings) == "function" then pcall(v_u_111.applySettings) end
+			end
+			if o and type(o.realSet) == "function" then return o.realSet(c) end
+		end
+
+		function Cos.install()
+			if not ready() then warn("[Noic RoChess] cosmetics modules not found"); return end
+			ids = {}
+			for _, v in ipairs(CosData.ITEMS or {}) do
+				if type(v) == "table" and v.id then ids[#ids + 1] = v.id end
+			end
+			local o = capture()
+			local S = desiredEq()
+			if type(v_u_111.profile) == "table" then
+				v_u_111.profile.vip = true; v_u_111.profile.elite = true
+			end
+			v_u_111.setCos = wrapSetCos
+			if debug and debug.setupvalue then
+				if type(Shop.equip) == "function" then pcall(debug.setupvalue, Shop.equip, 2, wrapSetCos) end
+				if type(v_u_111.handlers) == "table" and type(v_u_111.handlers.profile) == "function" then
+					pcall(debug.setupvalue, v_u_111.handlers.profile, 2, wrapSetCos)
+				end
+			end
+			v_u_111.owns    = function() return true end
+			v_u_111.isVip   = function() return true end
+			v_u_111.isElite = function() return true end
+			-- equip never reaches the server: stored locally, saved to file
+			if type(o.request) == "function" then
+				v_u_111.request = function(data, ...)
+					if type(data) == "table" and data.type == "equip" and data.kind and data.id then
+						S[data.kind] = data.id
+						local cosTbl = v_u_111.cos or (v_u_111.profile and v_u_111.profile.cos) or { inv = {}, eq = {} }
+						if type(cosTbl.eq) ~= "table" then cosTbl.eq = {} end
+						cosTbl.eq[data.kind] = data.id
+						if data.kind == "board" and type(v_u_111.settings) == "table" then
+							v_u_111.settings.theme = data.id
+							if type(v_u_111.applySettings) == "function" then pcall(v_u_111.applySettings) end
+						end
+						wrapSetCos(cosTbl)
+						saveEq(S)
+						return { ok = true, cos = v_u_111.cos }
+					end
+					return o.request(data, ...)
+				end
+			end
+			-- own loadout always shows your equipped set in the match
+			if type(o.loadoutFor) == "function" then
+				v_u_111.loadoutFor = function(sess, side)
+					if sess and not sess.othersGame and side == (sess.myColor or 1) then
+						local my = (type(v_u_111.myLoadout) == "function" and v_u_111.myLoadout()) or {}
+						local slot = side == 1 and sess.white or sess.black
+						if type(slot) == "table" then slot.cos = table.clone(my) end
+						return my
+					end
+					return o.loadoutFor(sess, side)
+				end
+			end
+			-- new match -> reapply saved equips
+			if type(o.setSession) == "function" then
+				v_u_111.setSession = function(...)
+					local res = { o.setSession(...) }
+					task.defer(function()
+						if not Cos.enabled then return end
+						wrapSetCos(v_u_111.cos or (v_u_111.profile and v_u_111.profile.cos) or { inv = table.clone(ids), eq = S })
+					end)
+					return table.unpack(res)
+				end
+			end
+			wrapSetCos(v_u_111.cos or (v_u_111.profile and v_u_111.profile.cos) or { inv = table.clone(ids), eq = S })
+			if type(v_u_111.render) == "function" then pcall(v_u_111.render, { animate = false }) end
+		end
+
+		function Cos.uninstall()
+			local o = g.RoChessCosOrig
+			if not (o and o.done) then return end
+			v_u_111.setCos, v_u_111.request = o.setCos, o.request
+			v_u_111.loadoutFor, v_u_111.setSession = o.loadoutFor, o.setSession
+			v_u_111.owns, v_u_111.isVip, v_u_111.isElite = o.owns, o.isVip, o.isElite
+			if debug and debug.setupvalue and Shop then
+				if o.equipUp and type(Shop.equip) == "function" then
+					pcall(debug.setupvalue, Shop.equip, 2, o.equipUp)
+				end
+				if o.profileUp and type(v_u_111.handlers) == "table" and type(v_u_111.handlers.profile) == "function" then
+					pcall(debug.setupvalue, v_u_111.handlers.profile, 2, o.profileUp)
+				end
+			end
+			if type(v_u_111.profile) == "table" then
+				v_u_111.profile.vip, v_u_111.profile.elite = o.vip, o.elite
+			end
+			if type(v_u_111.render) == "function" then pcall(v_u_111.render, { animate = false }) end
+		end
+
+		function Cos.setEnabled(v)
+			Cos.enabled = v == true
+			if Cos.enabled then
+				task.spawn(function()
+					local t0 = v_u_120()
+					while not v_u_111.profile and v_u_120() - t0 < 8 do task.wait(0.2) end
+					if Cos.enabled then Cos.install() end
+				end)
+			else
+				Cos.uninstall()
+			end
 		end
 	end
+	Cos.setEnabled(v_u_271.UnlockCosmetics)
+
+	local v_u_277 = {
+		["Running"]=true,["Settings"]=v_u_271,["Connections"]={},
+		["Generation"]=0,["Analyse"]=v_u_267,
+		["AlienGambitBook"]={
+			[""]="e2e4",
+			["e2e4 c7c6"]="d2d4",
+			["e2e4 c7c6 d2d4 d7d5"]="b1c3",
+			["e2e4 c7c6 d2d4 d7d5 b1c3 d5e4"]="f1c4",
+			["e2e4 c7c6 d2d4 d7d5 b1c3 d5e4 f1c4 g8f6"]="e1g1",
+		},
+	}
+	local v_u_278 = Color3.fromRGB(159,219,102)
+	local v_u_279 = Color3.fromRGB(255,156,77)
+	local v_u_280 = {["q"]=5,["r"]=4,["b"]=3,["n"]=2}
+	local v_u_281={};local v_u_282={};local v_u_283=nil;local v_u_284=nil
+	local v_u_285=nil;local v_u_286=nil;local v_u_287=nil;local v_u_288=nil
+	local v_u_289=nil;local v_u_290=nil;local v_u_291=nil;local v_u_292=false
+
+	local function v_u_294(p)
+		if v_u_277.Status~=p then
+			v_u_277.Status=p
+			if v_u_284 then v_u_284:Set(p) end
+		end
+	end
+	local function v_u_297()
+		local prev=v_u_277.OpponentMarkedBoard
+		v_u_277.OpponentMarkedBoard=nil; v_u_277.OpponentMarkedMove=nil
+		if prev then pcall(function() prev:setArrow("noic-opponent-hint",nil) end) end
+	end
+	local function v_u_301(p298)
+		if v_u_277.MarkedBoard then
+			local prev=v_u_277.MarkedBoard
+			v_u_277.MarkedBoard=nil; v_u_277.MarkedMove=nil
+			pcall(function() prev:setArrow("noic-local-hint",nil); prev:setTint("noic-local-hint",nil) end)
+		end
+		if not p298 then v_u_297() end
+	end
+	local function v_u_307()
+		v_u_277.Generation=v_u_277.Generation+1
+		v_u_277.Result=nil;v_u_277.ResultFen=nil;v_u_277.AttemptedFen=nil
+		v_u_277.OpponentResult=nil;v_u_277.OpponentFen=nil;v_u_277.OpponentAttemptedFen=nil
+		v_u_277.OpponentSample=nil;v_u_277.LastReviewedReply=nil;v_u_277.PuzzleAttemptedFen=nil
+		if v_u_287 then v_u_287:Set(v_u_271.OpponentAnalysis and "Waiting for opponent" or "Off") end
+		if v_u_288 then v_u_288:Set("") end
+		v_u_301()
+	end
+	local function v_u_313(p308)
+		local board=v_u_111.board
+		if not(board and p308) then return end
+		if v_u_277.MarkedBoard and v_u_277.MarkedBoard~=board then v_u_301() end
+		if v_u_277.MarkedBoard==board and v_u_277.MarkedMove==p308
+			and (board.arrows and board.arrows["noic-local-hint"]) then return end
+		local from=v_u_109.algToIndex64(p308:sub(1,2))
+		local to  =v_u_109.algToIndex64(p308:sub(3,4))
+		if from~=nil and to~=nil then
+			if pcall(function()
+				board:setTint("noic-local-hint",from,v_u_278,0.34)
+				board:setArrow("noic-local-hint",from,to,v_u_278,0.15)
+			end) then
+				v_u_277.MarkedBoard=board; v_u_277.MarkedMove=p308
+			end
+		end
+	end
+	local function v_u_319(p314)
+		if not(v_u_271.OpponentAnalysis and p314 and v_u_111.board) then return end
+		local board=v_u_111.board
+		if v_u_277.OpponentMarkedBoard~=board then v_u_297() end
+		if v_u_277.OpponentMarkedMove==p314 and (board.arrows and board.arrows["noic-opponent-hint"]) then return end
+		local from=v_u_109.algToIndex64(p314:sub(1,2))
+		local to  =v_u_109.algToIndex64(p314:sub(3,4))
+		if from~=nil and to~=nil then
+			if pcall(function() board:setArrow("noic-opponent-hint",from,to,v_u_279,0.1) end) then
+				v_u_277.OpponentMarkedBoard=board; v_u_277.OpponentMarkedMove=p314
+			end
+		end
+	end
+	local function v_u_323(p320)
+		local ok=p320 and ((p320.kind=="bot" or p320.kind=="online") and
+			((p320.myColor==v_u_109.WHITE or p320.myColor==v_u_109.BLACK) and p320.engine))
+		if ok then ok=type(p320.ucis)=="table" and p320.viewPly==#p320.ucis end
+		return ok
+	end
+	local function v_u_326(p324)
+		local ok=v_u_323(p324) and not p324.over
+		if ok then ok=p324:isMyTurn() end
+		return ok
+	end
+	local function v_u_330(p327)
+		if v_u_117(p327)<=29000 then return string.format("%+.2f",p327/100) end
+		return (p327>0 and "White" or "Black").." mate "..math.ceil((30000-v_u_117(p327))/2)
+	end
+	local function v_u_350(p331,p332)
+		if not v_u_271.EngineAlerts then return end
+		local v333=v_u_277.OpponentSample
+		if not v333 or v333.Session~=p331 or v333.Ply~=p332-1
+			or v333.Fullmove<=6 or v333.LegalCount<=1 or v333.Search.depth<4 then return end
+		local stats=v_u_277.OpponentStats
+		if not stats or stats.Session~=p331 then
+			stats={["Session"]=p331,["Samples"]={},["Seen"]={},["Notified"]=false}
+			v_u_277.OpponentStats=stats
+		end
+		if stats.Seen[p332] then return end
+		stats.Seen[p332]=true
+		local played=p331.ucis[p332]; local search=v333.Search
+		local match=played==search.best
+		if not match then
+			for _,ln in ipairs(search.lines) do
+				if ln.moves[1]==played then
+					match=v_u_118(0,(search.score-ln.score)*v333.Side)<=30; break
+				end
+			end
+		end
+		stats.Samples[#stats.Samples+1]=match
+		if #stats.Samples>v_u_118(12,v_u_271.AlertMinMoves) then table.remove(stats.Samples,1) end
+		local hits=0
+		for _,v in ipairs(stats.Samples) do if v then hits=hits+1 end end
+		stats.Matches=hits; stats.Rate=hits/#stats.Samples*100
+		if v_u_289 then
+			v_u_289:Set(string.format("Engine matches %d/%d (%d%%)",hits,#stats.Samples,math.floor(stats.Rate+0.5)))
+		end
+		if not stats.Notified and #stats.Samples>=v_u_271.AlertMinMoves and stats.Rate>=v_u_271.AlertMatchRate then
+			local opp=p331[p331.myColor==v_u_109.WHITE and "black" or "white"]
+			local name=type(opp)~="table" or opp.display or (opp.name or "Opponent")
+			if pcall(function()
+				v_u_283:Notify({["title"]="Engine-like play",
+					["content"]=string.format("%s matched %d/%d analysed moves within 0.30 pawns.",
+						tostring(name),hits,#stats.Samples),["duration"]=8})
+			end) then stats.Notified=true end
+		end
+	end
+	local function v_u_357(p351)
+		v_u_277.Result=p351
+		if v_u_285 then
+			local nps=math.floor(p351.nodes/v_u_118(p351.elapsed,0.001))
+			v_u_285:Set(string.format("Depth %d  |  %d nodes  |  %d n/s",p351.depth,p351.nodes,nps))
+			for i,lbl in ipairs(v_u_282) do
+				local ln=p351.lines[i]
+				lbl:Set(not ln and "" or v_u_330(ln.score).."   "..
+					table.concat(ln.moves," ",1,v_u_119(5,#ln.moves)))
+			end
+		end
+	end
+	local function v_u_361(p358)
+		local t=p358.clocks and p358.clocks[p358.myColor]
+		if type(t)~="number" then return math.huge end
+		if type(p358.turnStart)=="number" then
+			t=t-(workspace:GetServerTimeNow()-p358.turnStart)*1000
+		end
+		return v_u_118(0,t/1000)
+	end
+	local function v_u_365(p362,p363,p364)
+		if not(v_u_326(p362) and v_u_111.session==p362 and p362.engine:getFen()==p363) then return end
+		if p362.engine:moveFromUci(p364) then
+			v_u_277.AttemptedFen=p363
+			v_u_294(v_u_111.onBoardMove(
+				v_u_109.algToIndex64(p364:sub(1,2)),
+				v_u_109.algToIndex64(p364:sub(3,4)),
+				v_u_280[p364:sub(5)] or 0,false)==true and ("Played "..p364) or "Move rejected")
+		else v_u_294("Move invalidated") end
+	end
+	local function v_u_370(p366,p367)
+		local ok,pos=pcall(v_u_246,p366.startFen or v_u_109.START_FEN,table.clone(p366.ucis))
+		if ok and pos:getFen()==p367 then return pos end
+		return v_u_109.new(p367)
+	end
+	local function v_u_375(p371)
+		local ok=p371 and ((p371.kind=="puzzle" or p371.kind=="rush") and p371.engine)
+		if ok then ok=type(p371.ucis)=="table" and type(p371.pz)=="table" and p371.viewPly==#p371.ucis end
+		return ok
+	end
+	local function v_u_377(p376) if v_u_290 then v_u_290:Set(p376) end end
+	function v_u_277.SolvePuzzle()
+		local sess=v_u_111.session
+		if not v_u_375(sess) then v_u_377("Open a puzzle first"); return false end
+		if sess.pz.done or sess.pz.wrong or sess.over then
+			v_u_377(sess.pz.done and "Solved" or "Puzzle ended"); return false
+		end
+		v_u_277.Manual=false; v_u_307(); v_u_277.PuzzleRequest=sess
+		v_u_377("Ready to solve"); return true
+	end
+	local function v_u_395(p_u_379,p_u_380)
+		local gen=v_u_277.Generation; local pz=p_u_379.pz
+		local function cancelled()
+			local bad=not v_u_277.Running or v_u_277.Generation~=gen
+				or v_u_111.session~=p_u_379 or p_u_379.pz~=pz
+				or p_u_379.over or pz.done or pz.wrong or pz.busy or not p_u_379:isMyTurn()
+			if not bad then
+				bad=p_u_379.engine:getFen()~=p_u_380
+					or not(v_u_271.PuzzleAutoSolve or v_u_277.PuzzleRequest==p_u_379)
+			end
+			return bad
+		end
+		local sol=type(pz.sol)=="table" and pz.sol[pz.step] or false
+		local function valid(m)
+			if type(m)~="string" then return false end
+			local mv=p_u_379.engine:moveFromUci(m)
+			return mv~=nil and mv~=0
+		end
+		if not valid(sol) then
+			v_u_377("Searching for solution")
+			local res=v_u_267(p_u_380,nil,{
+				["position"]=v_u_370(p_u_379,p_u_380),["seconds"]=v_u_271.ThinkTime,
+				["depth"]=v_u_271.Depth,["strength"]=100,["lines"]=1,["cancelled"]=cancelled,
+				["progress"]=function(p)
+					if cancelled() then return end
+					v_u_357(p); v_u_377("Searching depth "..p.depth)
+					if v_u_271.Hints then v_u_313(p.best) end
+				end
+			})
+			if not res or cancelled() then return end
+			v_u_357(res); sol=res.best
+		end
+		if cancelled() then return end
+		v_u_277.PuzzleAttemptedFen=p_u_380
+		if valid(sol) then
+			v_u_291:Set(sol); v_u_377("Playing "..sol)
+			local r=v_u_111.onBoardMove(
+				v_u_109.algToIndex64(sol:sub(1,2)),
+				v_u_109.algToIndex64(sol:sub(3,4)),
+				v_u_280[sol:sub(5)] or 0,false)
+			v_u_301(); v_u_377(r==true and "Waiting for puzzle response" or "Move rejected")
+		else v_u_377("No legal solution found") end
+	end
+	local function v_u_400(p396,p397,p398)
+		if not p396.best then return end
+		v_u_277.OpponentResult={["Search"]=p396,["Fen"]=p397,["Ply"]=p398}
+		v_u_287:Set(string.format("Best reply %s   |   Depth %d",p396.best,p396.depth))
+		local ln=p396.lines[1] and p396.lines[1].moves or {p396.best}
+		v_u_288:Set(v_u_330(p396.score).."   "..table.concat(ln," ",1,v_u_119(5,#ln)))
+		v_u_319(p396.best)
+	end
+	local function v_u_404(p401,p402)
+		if not v_u_271.OpponentAnalysis then return end
+		for _,ln in ipairs(p401.lines) do
+			if ln.moves[1]==p401.best and ln.moves[2] then
+				v_u_287:Set("After "..p401.best..", expect "..ln.moves[2])
+				v_u_288:Set(v_u_330(ln.score).."   "..table.concat(ln.moves," ",2,v_u_119(5,#ln.moves)))
+				v_u_277.OpponentResult={["Ply"]=p402+1,["Expected"]=ln.moves[2],["After"]=p401.best}
+				return
+			end
+		end
+	end
+	local function v_u_417(p_u_405,p_u_406)
+		local gen=v_u_277.Generation; local ply=#p_u_405.ucis
+		local function cancelled()
+			return not v_u_277.Running or gen~=v_u_277.Generation
+				or not(v_u_271.OpponentAnalysis or v_u_271.EngineAlerts)
+				or v_u_111.session~=p_u_405 or not v_u_323(p_u_405)
+				or p_u_405.over or p_u_405:isMyTurn()
+				or #p_u_405.ucis~=ply or p_u_405.engine:getFen()~=p_u_406
+		end
+		local pos=v_u_370(p_u_405,p_u_406)
+		local legal=#pos:legalMoves(); local full=pos.fullmove; local side=pos.side
+		if v_u_271.EngineAlerts and v_u_289 then
+			if full<=6 then v_u_289:Set("Opening moves excluded")
+			elseif legal<=1 then v_u_289:Set("Forced move excluded")
+			elseif not v_u_277.OpponentStats then v_u_289:Set("Waiting for a depth-4 comparison") end
+		end
+		local function progress(p)
+			if cancelled() then return end
+			v_u_400(p,p_u_406,ply)
+			if v_u_271.EngineAlerts and p.depth>=4 then
+				v_u_277.OpponentSample={
+					["Session"]=p_u_405,["Ply"]=ply,["Fullmove"]=full,
+					["LegalCount"]=legal,["Side"]=side,["Search"]=p
+				}
+			end
+		end
+		local res=v_u_267(p_u_406,nil,{
+			["position"]=pos,["lines"]=v_u_271.EngineAlerts and 3 or 1,
+			["seconds"]=v_u_119(v_u_271.ThinkTime,2),["depth"]=v_u_271.Depth,
+			["cancelled"]=cancelled,["progress"]=progress
+		})
+		if res and not cancelled() then progress(res); v_u_277.OpponentFen=p_u_406 end
+	end
+	local function v_u_422(p418)
+		local oRes=v_u_277.OpponentResult; local ply=#p418.ucis
+		v_u_350(p418,ply)
+		if ply<1 or v_u_277.LastReviewedReply==ply then return end
+		v_u_277.LastReviewedReply=ply
+		if oRes and oRes.Ply==ply-1 and (not oRes.After or p418.ucis[ply-1]==oRes.After) then
+			v_u_287:Set("Played "..p418.ucis[ply].."   |   Expected "..(oRes.Expected or oRes.Search.best))
+		else v_u_287:Set("Played "..p418.ucis[ply]); v_u_288:Set("") end
+	end
+	local function v_u_432(p_u_423,p_u_424)
+		local gen=v_u_277.Generation
+		local function cancelled()
+			return not v_u_277.Running or gen~=v_u_277.Generation
+				or v_u_111.session~=p_u_423 or not v_u_326(p_u_423)
+				or p_u_423.engine:getFen()~=p_u_424
+		end
+		local think=v_u_271.ThinkTime
+		if v_u_271.ClockAware then think=v_u_119(think,v_u_118(0.05,v_u_361(p_u_423)/18)) end
+		local t0=v_u_120()
+		local delay=v_u_271.MinDelay+math.random()*v_u_118(0,v_u_271.MaxDelay-v_u_271.MinDelay)
+		if v_u_271.ClockAware then delay=v_u_119(delay,v_u_361(p_u_423)*0.12) end
+		local res=v_u_267(p_u_424,nil,{
+			["position"]=v_u_370(p_u_423,p_u_424),["seconds"]=think,
+			["depth"]=v_u_271.Depth,["strength"]=v_u_271.Strength,["lines"]=v_u_271.Lines,
+			["cancelled"]=cancelled,
+			["progress"]=function(p)
+				if cancelled() then return end
+				v_u_357(p); if v_u_271.Hints then v_u_313(p.best) end
+			end
+		})
+		if not(res and not cancelled()) then return end
+		v_u_357(res); v_u_277.ResultFen=p_u_424
+		if v_u_271.AutoPlay and p_u_423.myColor==v_u_109.WHITE and res.best then
+			local key=table.concat(p_u_423.ucis," ")
+			local bm=v_u_277.AlienGambitBook[key]
+			if bm then local mv=p_u_423.engine:moveFromUci(bm)
+				if mv and mv~=0 then res.best=bm end
+			end
+		end
+		v_u_294(res.best or res.terminal or "No move")
+		if v_u_271.Hints and res.best then v_u_313(res.best) end
+		v_u_404(res,#p_u_423.ucis)
+		if v_u_271.AutoPlay and res.best then
+			while v_u_120()-t0<delay and v_u_271.AutoPlay and not cancelled() do task.wait(0.05) end
+			if v_u_271.AutoPlay and not cancelled() then v_u_365(p_u_423,p_u_424,res.best) end
+		end
+	end
+	local function v_u_439(p_u_433,p_u_434)
+		if v_u_277.Busy then v_u_294("Stop the current search first"); return end
+		v_u_307(); v_u_277.Manual=true; v_u_277.Busy=true
+		local gen=v_u_277.Generation; v_u_294("Analysing position")
+		task.spawn(function()
+			local ok,res=pcall(v_u_267,p_u_433,p_u_434,{
+				["seconds"]=v_u_271.ThinkTime,["depth"]=v_u_271.Depth,["lines"]=v_u_271.Lines,
+				["cancelled"]=function() return not v_u_277.Running or v_u_277.Generation~=gen end,
+				["progress"]=function(p)
+					if v_u_277.Running and v_u_277.Generation==gen then v_u_357(p) end
+				end
+			})
+			v_u_277.Busy=false
+			if not(v_u_277.Running and v_u_277.Generation==gen) then return end
+			if ok and res then v_u_357(res); v_u_294(res.best or res.terminal or "No move")
+			elseif not ok then v_u_294("Position search failed"); warn("[Noic RoChess] "..tostring(res)) end
+		end)
+	end
+	local function v_u_455(p)
+		local r,c,ca,ep,hm,fm=p:match(
+			"^([prnbqkPRNBQK1-8/]+)%s+([wb])%s+([KQkq%-]+)%s+([a-h36%-]+)%s+(%d+)%s+(%d+)$")
+		if not(r and c and ca and hm and fm) then return false end
+		local ranks=string.split(r,"/")
+		if #ranks~=8 or #fm>8 or #hm>8 or tonumber(fm)<1 then return false end
+		if ca~="-" and (ca=="" or not ca:match("^K?Q?k?q?$")) then return false end
+		if ep~="-" and not ep:match(c=="w" and "^[a-h]6$" or "^[a-h]3$") then return false end
+		local kings={K=0,k=0}
+		for ri,row in ipairs(ranks) do
+			local cnt=0
+			for i=1,#row do
+				local ch=row:sub(i,i)
+				cnt=cnt+(tonumber(ch) or 1)
+				if kings[ch] then kings[ch]=kings[ch]+1 end
+				if(ri==1 or ri==8) and (ch=="p" or ch=="P") then return false end
+			end
+			if cnt~=8 then return false end
+		end
+		return kings.K==1 and kings.k==1
+	end
+	local function v_u_458(s)
+		if type(setclipboard)=="function" and pcall(setclipboard,s) then
+			v_u_294("Copied")
+		else v_u_294("Clipboard unavailable") end
+	end
+	local function v_u_461(sess)
+		if not(v_u_111.session==sess and sess.over and not(v_u_111.searching or v_u_111.joining)) then return end
+		if sess.kind=="online" then v_u_111.newGame()
+		else
+			local side=sess.myColor==v_u_109.BLACK and "black" or "white"
+			v_u_111.startBotGame(sess.bot or v_u_111.selectedBot or "jasper",side)
+		end
+	end
+	function v_u_277.Unload()
+		if not v_u_277.Running then return end
+		v_u_277.Running=false; v_u_307()
+		pcall(Cos.uninstall)
+		for _,c in ipairs(v_u_277.Connections) do c:Disconnect() end
+		if v_u_283 then pcall(v_u_283.Unload,v_u_283) end
+		if v_u_286 and type(v_u_286.Destroy)=="function" then pcall(v_u_286.Destroy,v_u_286) end
+		if v_u_269.NoicRoChessStandalone==v_u_277 then v_u_269.NoicRoChessStandalone=nil end
+	end
+	local v_u_464={
+		["Quick"] ={Depth=10,ThinkTime=0.6,Strength=100,Lines=1,MinDelay=0,  MaxDelay=0},
+		["Balanced"]={Depth=20,ThinkTime=3,  Strength=85, Lines=1,MinDelay=0.3,MaxDelay=1},
+		["Max"]  ={Depth=32,ThinkTime=12, Strength=100,Lines=1,MinDelay=0,  MaxDelay=0},
+	}
+	local function v_u_468(preset)
+		if v_u_292 then return end; v_u_292=true; v_u_271.Preset=preset
+		for k,v in pairs(v_u_464[preset] or {}) do
+			v_u_271[k]=v; if v_u_281[k] then v_u_281[k]:Set(v,true) end
+		end
+		v_u_292=false; v_u_277.Manual=false; v_u_307()
+	end
+	local function v_u_472(key,val,dirty)
+		if v_u_292 or v_u_271[key]==val then return end
+		v_u_271[key]=val
+		if key=="PuzzleAutoSolve" and not val then v_u_277.PuzzleRequest=nil end
+		if key=="MinDelay" and v_u_271.MaxDelay<val then
+			v_u_271.MaxDelay=val; if v_u_281.MaxDelay then v_u_281.MaxDelay:Set(val,true) end
+		elseif key=="MaxDelay" and val<v_u_271.MinDelay then
+			v_u_271.MinDelay=val; if v_u_281.MinDelay then v_u_281.MinDelay:Set(val,true) end
+		end
+		if dirty then
+			v_u_271.Preset="Custom"; if v_u_281.Preset then v_u_281.Preset:Set("Custom",true) end
+		end
+		v_u_277.Manual=false; v_u_307()
+	end
+	local function v530()
+		local v485=game:HttpGet("https://raw.githubusercontent.com/onyxuilibrary/onyx-ui/main/source.lua")
+		local v486,v487=loadstring(v485,"OnyxUI")
+		assert(v486,v487)
+		v_u_286=v486()
+		v_u_283=v_u_286:CreateWindow({
+			["name"]="RoChess",
+			["subtitle"]="Jake Hub",
+			["toggleKey"]=Enum.KeyCode.RightShift,
+			["mobile"]=v_u_106.TouchEnabled or not v_u_106.KeyboardEnabled,
+			["configuration"]={["fileName"]="NoicRoChessLuau",["autoSave"]=false,["autoLoad"]=false}
+		})
+		local v488=v_u_103.LocalPlayer:WaitForChild("PlayerGui")
+		if v_u_283._gui then
+			v_u_283._gui.Name="NoicRoChessStandalone"
+			v_u_283._gui.ResetOnSpawn=false
+			v_u_283._gui.Parent=v488
+		end
+		local v_u_489=v_u_283.Unload
+		function v_u_283.Unload(p490)
+			if not v_u_277.Running then return v_u_489(p490) end
+			v_u_277.Unload()
+		end
+		v_u_283.Destroy=v_u_283.Unload
+		local v491=v_u_283:CreateTab({["name"]="Play"})
+		local v492=v491:CreateSection({["name"]="Engine",["side"]="left"})
+		local v493=v491:CreateSection({["name"]="Timing",["side"]="right"})
+		local function v498(section,label,key)
+			v_u_281[key]=section:CreateToggle({
+				["name"]=label,["value"]=v_u_271[key],
+				["callback"]=function(val) v_u_472(key,val==true) end
+			})
+		end
+		local function v509Ex(section,label,key,lo,hi,step,suffix,isDirty)
+			v_u_281[key]=section:CreateSlider({
+				["name"]=label,["range"]={lo,hi},["value"]=v_u_271[key],
+				["increment"]=step,["suffix"]=suffix or "",
+				["callback"]=function(val,dragging)
+					if not dragging then v_u_472(key,val,isDirty) end
+				end
+			})
+			section:CreateInput({
+				["name"]="["..lo.."\xe2\x80\x93"..hi.."]",
+				["placeholder"]=tostring(v_u_271[key]),
+				["callback"]=function(raw)
+					local n=tonumber(raw); if not n then return end
+					local steps=math.round((hi-lo)/step)
+					local idx=math.clamp(math.round((n-lo)/step),0,steps)
+					local snapped=lo+idx*step
+					v_u_281[key]:Set(snapped); v_u_472(key,snapped,isDirty)
+				end
+			})
+		end
+		v_u_281.Preset=v492:CreateDropdown({
+			["name"]="Preset",["options"]={"Quick","Balanced","Max","Custom"},
+			["value"]=v_u_271.Preset,["callback"]=v_u_468
+		})
+		v498(v492,"Auto play","AutoPlay")
+		v498(v492,"Board hints","Hints")
+		v509Ex(v492,"Depth limit","Depth",   1,  32, 1,  "",  true)
+		v509Ex(v492,"Strength",   "Strength",25, 100,1,  "%", true)
+		v509Ex(v493,"Think time", "ThinkTime",0.1,45,0.1,"s", true)
+		v498(v493,"Clock-aware search","ClockAware")
+		v509Ex(v493,"Min delay",  "MinDelay",  0,  30, 0.1,"s", true)
+		v509Ex(v493,"Max delay",  "MaxDelay",  0,  30, 0.1,"s", true)
+		v498(v493,"Auto search new game","AutoRematch")
+		v509Ex(v493,"New game delay","SearchDelay",1,20,1,"s")
+		v_u_284=v492:CreateLabel(v_u_277.Status or "Ready")
+		local v510=v_u_283:CreateTab({["name"]="Puzzle"})
+		local v511=v510:CreateSection({["name"]="Solver",["side"]="left"})
+		local v512=v510:CreateSection({["name"]="Current puzzle",["side"]="right"})
+		v498(v511,"Auto solve","PuzzleAutoSolve")
+		v511:CreateButton({["name"]="Solve current puzzle",["callback"]=v_u_277.SolvePuzzle})
+		v511:CreateButton({["name"]="Stop solving",["callback"]=function()
+			v_u_281.PuzzleAutoSolve:Set(false); v_u_277.PuzzleRequest=nil; v_u_307(); v_u_377("Stopped")
+		end})
+		v_u_290=v512:CreateLabel("Open a puzzle")
+		v_u_291=v512:CreateLabel("")
+		local v513=v_u_283:CreateTab({["name"]="Analysis"})
+		local v514=v513:CreateSection({["name"]="Position",["side"]="left"})
+		local v515=v513:CreateSection({["name"]="Candidate lines",["side"]="right"})
+		local fenBuf=""
+		v514:CreateInput({["name"]="FEN",["placeholder"]="Paste a position",
+			["callback"]=function(v) fenBuf=v end})
+		v514:CreateButton({["name"]="Analyse FEN",["callback"]=function()
+			local f=fenBuf:match("^%s*(.-)%s*$")
+			if v_u_455(f) then v_u_439(f) else v_u_294("Enter a valid FEN") end
+		end})
+		v514:CreateButton({["name"]="Analyse board",["callback"]=function()
+			local s=v_u_111.session
+			if not(s and s.engine) then return end
+			local ply=s.viewPly or #(s.ucis or {})
+			local mv=table.create(ply)
+			for i=1,ply do mv[i]=s.ucis[i] end
+			v_u_439(s.startFen or v_u_109.START_FEN,mv)
+		end})
+		v514:CreateButton({["name"]="Stop search",["callback"]=function()
+			v_u_307(); v_u_277.Manual=true; v_u_294("Stopped")
+		end})
+		v514:CreateButton({["name"]="Resume analysis",["callback"]=function()
+			v_u_277.Manual=false; v_u_307()
+		end})
+		v514:CreateButton({["name"]="Copy FEN",["callback"]=function()
+			local s=v_u_111.session
+			if s and s.engine then v_u_458(s.engine:getFen()) end
+		end})
+		v509Ex(v515,"Candidate count","Lines",1,3,1)
+		v_u_285=v515:CreateLabel("Search idle")
+		for i=1,3 do v_u_282[i]=v515:CreateLabel("") end
+		v515:CreateButton({["name"]="Copy variations",["callback"]=function()
+			local out={}
+			for _,ln in ipairs(v_u_277.Result and v_u_277.Result.lines or {}) do
+				out[#out+1]=v_u_330(ln.score).."  "..table.concat(ln.moves," ")
+			end
+			if #out>0 then v_u_458(table.concat(out,"\n")) end
+		end})
+		local v527=v513:CreateSection({["name"]="Opponent",["side"]="right"})
+		v498(v527,"Opponent analysis","OpponentAnalysis")
+		v_u_287=v527:CreateLabel(v_u_271.OpponentAnalysis and "Waiting for opponent" or "Off")
+		v_u_288=v527:CreateLabel("")
+		local v528=v513:CreateSection({["name"]="Move-pattern alerts",["side"]="left"})
+		v498(v528,"Engine-like play alerts","EngineAlerts")
+		v509Ex(v528,"Minimum analysed moves","AlertMinMoves",8, 30, 1)
+		v509Ex(v528,"Match threshold",       "AlertMatchRate",80,100,1,"%")
+		v_u_289=v528:CreateLabel("Waiting for analysed moves")
+		local vVis=v_u_283:CreateTab({["name"]="Visuals"})
+		local vCos=vVis:CreateSection({["name"]="Cosmetics",["side"]="left"})
+		v_u_281.UnlockCosmetics=vCos:CreateToggle({
+			["name"]="Unlock all cosmetics",["value"]=v_u_271.UnlockCosmetics,
+			["callback"]=function(val)
+				val=val==true
+				v_u_271.UnlockCosmetics=val
+				Cos.setEnabled(val)
+			end
+		})
+		vCos:CreateLabel("Client-side only")
+		vCos:CreateLabel("Equips saved to rochess_cosmetics.json")
+		local v529=v_u_283:CreateTab({["name"]="Hub"}):CreateSection("RoChess")
+		v529:CreateLabel("Local Luau engine + Stockfish.online")
+		v529:CreateLabel("Menu key: Right Shift")
+		v529:CreateButton({["name"]="Unload",["callback"]=v_u_277.Unload})
+	end
+	local v531,v532=pcall(v530)
+	if v531 then
+		task.spawn(function()
+			local lastSess,waitStart,rematchFired=nil,nil,nil
+			while v_u_277.Running do
+				local ok,err=pcall(function()
+					local sess=v_u_111.session
+					if lastSess~=sess then
+						lastSess=sess; waitStart=nil; rematchFired=false
+						v_u_277.OpponentStats=nil
+						if v_u_289 then v_u_289:Set("Waiting for analysed moves") end
+						if v_u_277.PuzzleRequest~=sess then v_u_277.PuzzleRequest=nil end
+						if not v_u_277.Manual then v_u_307() end
+					end
+					if v_u_323(sess) and sess.over and v_u_271.AutoRematch
+						and not(v_u_277.Manual or v_u_111.searching or v_u_111.joining) then
+						waitStart=waitStart or v_u_120()
+						if not rematchFired and not v_u_277.Busy
+							and v_u_120()-waitStart>=v_u_271.SearchDelay then
+							rematchFired=true; v_u_461(sess); return
+						end
+					else waitStart=nil end
+					if v_u_277.Manual or v_u_277.Busy then return end
+					if v_u_375(sess) then
+						local pz=sess.pz
+						if pz.done or pz.wrong or sess.over then
+							v_u_277.PuzzleRequest=nil; v_u_301()
+							v_u_377(pz.done and "Solved" or "Puzzle ended")
+							v_u_294(pz.done and "Puzzle solved" or "Puzzle ended"); return
+						elseif v_u_271.PuzzleAutoSolve or v_u_277.PuzzleRequest==sess then
+							if pz.busy or not sess:isMyTurn() then v_u_377("Waiting for opponent"); return end
+							local fen=sess.engine:getFen()
+							if v_u_277.PuzzleAttemptedFen~=fen then
+								v_u_277.Busy=true
+								local sOk,sErr=pcall(v_u_395,sess,fen)
+								v_u_277.Busy=false
+								if not sOk then
+									v_u_277.PuzzleAttemptedFen=fen; v_u_377("Solver error")
+									warn("[Noic RoChess] "..tostring(sErr))
+								end
+							end
+						else v_u_301(); v_u_377("Ready"); v_u_294("Puzzle ready"); return end
+					elseif v_u_323(sess) then
+						if sess.over then
+							v_u_301()
+							if(v_u_271.OpponentAnalysis or v_u_271.EngineAlerts)
+								and sess.engine.side==sess.myColor then v_u_422(sess) end
+							v_u_294("Game over"); return
+						end
+						local fen=sess.engine:getFen()
+						if sess:isMyTurn() then
+							v_u_297()
+							if v_u_271.OpponentAnalysis or v_u_271.EngineAlerts then v_u_422(sess) end
+							if v_u_271.AutoPlay or v_u_271.Hints then
+								if v_u_277.ResultFen==fen then
+									if v_u_271.Hints and v_u_277.Result then v_u_313(v_u_277.Result.best) end
+									return
+								elseif v_u_277.AttemptedFen~=fen then
+									v_u_277.Busy=true; v_u_294("Searching")
+									local sOk,sErr=pcall(v_u_432,sess,fen)
+									v_u_277.Busy=false
+									if not sOk then
+										v_u_277.AttemptedFen=fen; v_u_294("Search error")
+										warn("[Noic RoChess] "..tostring(sErr))
+									end
+								end
+							else v_u_301(); v_u_294("Ready"); return end
+						else
+							v_u_301(true); v_u_294("Opponent's turn")
+							local oRes=v_u_277.OpponentResult
+							if not v_u_271.OpponentAnalysis or not oRes or oRes.Fen~=fen then v_u_297() end
+							if v_u_271.OpponentAnalysis and oRes and oRes.Fen==fen then
+								v_u_319(oRes.Search.best)
+							end
+							if(v_u_271.OpponentAnalysis or v_u_271.EngineAlerts)
+								and v_u_277.OpponentFen~=fen and v_u_277.OpponentAttemptedFen~=fen then
+								if not oRes or oRes.Ply~=#sess.ucis then
+									v_u_287:Set("Analysing opponent"); v_u_288:Set("")
+								end
+								v_u_277.Busy=true
+								local aOk,aErr=pcall(v_u_417,sess,fen)
+								v_u_277.Busy=false
+								if not aOk then
+									v_u_277.OpponentAttemptedFen=fen
+									v_u_287:Set("Opponent search failed")
+									warn("[Noic RoChess] "..tostring(aErr))
+								end
+							end
+							return
+						end
+					else v_u_301(); v_u_294("Ready"); return end
+				end)
+				if not ok then warn("[Noic RoChess] "..tostring(err)); task.wait(1) end
+				task.wait(0.15)
+			end
+		end)
+		print("[Noic RoChess]")
+	else
+		v_u_277.Unload()
+		warn("[Noic RoChess] Menu failed: "..tostring(v532))
+	end
+	v_u_269.NoicRoChessStandalone=v_u_277
 else
 	warn("[Noic RoChess] Open RoChess before running this script.")
 	return
