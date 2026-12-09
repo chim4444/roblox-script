@@ -695,11 +695,24 @@ if game.PlaceId == 130878180532794 and (v108 and v107) then
 	-- clearly winning with black to move: if the panel shows a positive score, set false.
 	local SF_WHITE_POV = true
 	local sfFails, sfMuteUntil = 0, 0
+	local sfLastSrc = "?"
 	local v_u_267Local = v_u_267
+	local sfReq = request or http_request or (syn and syn.request) or (http and http.request)
+
+	local function sfGet(url)
+		if sfReq then
+			local ok, r = pcall(sfReq, { Url = url, Method = "GET" })
+			if ok and type(r) == "table" and type(r.Body) == "string" and r.Body ~= "" then
+				if r.StatusCode and r.StatusCode ~= 200 then error("http " .. tostring(r.StatusCode)) end
+				return r.Body
+			end
+		end
+		return game:HttpGet(url)
+	end
 
 	local function sfRemote(pos, depth)
 		local url = SF_URL .. "?fen=" .. v_u_105:UrlEncode(pos:getFen()) .. "&depth=" .. depth
-		local body = game:HttpGet(url)
+		local body = sfGet(url)
 		local d = v_u_105:JSONDecode(body)
 		if type(d) ~= "table" or d.success ~= true then
 			error("sf: " .. tostring(body):sub(1, 120))
@@ -723,17 +736,24 @@ if game.PlaceId == 130878180532794 and (v108 and v107) then
 
 	v_u_267 = function(p247, p248, p249)
 		local o = p249 or {}
-		local useRemote = v_u_271.AutoPlay
-			and (o.strength or 100) >= 100
-			and math.floor(o.lines or 1) <= 1
-			and v_u_120() >= sfMuteUntil
-		if useRemote then
+		local why
+		if (o.strength or 100) < 100 then why = "strength<100"
+		elseif math.floor(o.lines or 1) > 1 then why = "multi-line"
+		elseif v_u_120() < sfMuteUntil then why = "remote muted 60s" end
+		if not why then
 			local ok, res = pcall(function()
 				local pos = o.position or v_u_246(p247, p248)
 				if #pos:legalMoves() == 0 then return nil end -- terminal: local handles it
 				local t0 = v_u_120()
 				local depth = math.clamp(math.floor(o.depth or 15), 1, 15)
-				local best, score, pv = sfRemote(pos, depth)
+				local best, score, pv, lastErr
+				for _ = 1, 2 do
+					local okA, a, b, c = pcall(sfRemote, pos, depth)
+					if okA then best, score, pv = a, b, c; break end
+					lastErr = a
+					task.wait(0.3)
+				end
+				if not best then error(lastErr) end
 				if o.cancelled and o.cancelled() then return { cancelled = true } end
 				local mv = pos:moveFromUci(best)
 				if not mv or mv == 0 then error("sf: illegal move " .. best) end
@@ -746,15 +766,21 @@ if game.PlaceId == 130878180532794 and (v108 and v107) then
 			if ok and res then
 				sfFails = 0
 				if res.cancelled then return nil end
+				sfLastSrc = "SF d" .. res.depth
 				if o.progress then o.progress(res) end
 				return res
 			elseif not ok then
 				sfFails = sfFails + 1
+				why = "remote failed"
 				warn("[Noic RoChess] remote engine: " .. tostring(res))
 				if sfFails >= 3 then sfFails = 0; sfMuteUntil = v_u_120() + 60 end
+			else
+				why = "terminal"
 			end
 		end
-		return v_u_267Local(p247, p248, p249)
+		local lres = v_u_267Local(p247, p248, p249)
+		sfLastSrc = "LOCAL d" .. tostring(lres and lres.depth or 0) .. " (" .. tostring(why) .. ")"
+		return lres
 	end
 
 	-- ── cosmetics unlock (client-side visuals, equips persist to disk) ────
@@ -1105,7 +1131,7 @@ if game.PlaceId == 130878180532794 and (v108 and v107) then
 			v_u_294(v_u_111.onBoardMove(
 				v_u_109.algToIndex64(p364:sub(1,2)),
 				v_u_109.algToIndex64(p364:sub(3,4)),
-				v_u_280[p364:sub(5)] or 0,false)==true and ("Played "..p364) or "Move rejected")
+				v_u_280[p364:sub(5)] or 0,false)==true and ("Played "..p364.."  ["..sfLastSrc.."]") or "Move rejected")
 		else v_u_294("Move invalidated") end
 	end
 	local function v_u_370(p366,p367)
@@ -1262,7 +1288,7 @@ if game.PlaceId == 130878180532794 and (v108 and v107) then
 				if mv and mv~=0 then res.best=bm end
 			end
 		end
-		v_u_294(res.best or res.terminal or "No move")
+		v_u_294((res.best or res.terminal or "No move").."  ["..sfLastSrc.."]")
 		if v_u_271.Hints and res.best then v_u_313(res.best) end
 		v_u_404(res,#p_u_423.ucis)
 		if v_u_271.AutoPlay and res.best then
