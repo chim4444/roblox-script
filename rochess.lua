@@ -827,6 +827,11 @@ if game.PlaceId == 130878180532794 and (v108 and v107) then
 		return v_u_267Local(p247, p248, o2)
 	end
 
+	-- warm the connection so the first real move doesn't pay the cold-start cost
+	task.spawn(function()
+		pcall(sfFetch, SF_URL .. "?fen=" .. v_u_105:UrlEncode(v_u_109.START_FEN) .. "&depth=1", 8)
+	end)
+
 	-- ── cosmetics unlock (client-side visuals, equips persist to disk) ────
 	local Cos = { enabled = false }
 	do
@@ -1314,24 +1319,31 @@ if game.PlaceId == 130878180532794 and (v108 and v107) then
 		local t0=v_u_120()
 		local delay=v_u_271.MinDelay+math.random()*v_u_118(0,v_u_271.MaxDelay-v_u_271.MinDelay)
 		if v_u_271.ClockAware then delay=v_u_119(delay,v_u_361(p_u_423)*0.12) end
-		local res=v_u_267(p_u_424,nil,{
-			["position"]=v_u_370(p_u_423,p_u_424),["seconds"]=think,
-			["depth"]=v_u_271.Depth,["strength"]=v_u_271.Strength,["lines"]=v_u_271.Lines,
-			["cancelled"]=cancelled,
-			["progress"]=function(p)
-				if cancelled() then return end
-				v_u_357(p); if v_u_271.Hints then v_u_313(p.best) end
-			end
-		})
-		if not(res and not cancelled()) then return end
-		v_u_357(res); v_u_277.ResultFen=p_u_424
-		if v_u_271.AutoPlay and p_u_423.myColor==v_u_109.WHITE and res.best then
-			local key=table.concat(p_u_423.ucis," ")
-			local bm=v_u_277.AlienGambitBook[key]
-			if bm then local mv=p_u_423.engine:moveFromUci(bm)
-				if mv and mv~=0 then res.best=bm end
+		local res
+		-- book first: no search, no api call, instant
+		if v_u_271.AutoPlay and p_u_423.myColor==v_u_109.WHITE then
+			local bm=v_u_277.AlienGambitBook[table.concat(p_u_423.ucis," ")]
+			if bm then
+				local mv=p_u_423.engine:moveFromUci(bm)
+				if mv and mv~=0 then
+					res={best=bm,score=0,depth=0,nodes=0,elapsed=0,lines={}}
+					sfLastSrc="BOOK"
+				end
 			end
 		end
+		if not res then
+			res=v_u_267(p_u_424,nil,{
+				["position"]=v_u_370(p_u_423,p_u_424),["seconds"]=think,
+				["depth"]=v_u_271.Depth,["strength"]=v_u_271.Strength,["lines"]=v_u_271.Lines,
+				["cancelled"]=cancelled,
+				["progress"]=function(p)
+					if cancelled() then return end
+					v_u_357(p); if v_u_271.Hints then v_u_313(p.best) end
+				end
+			})
+		end
+		if not(res and not cancelled()) then return end
+		v_u_357(res); v_u_277.ResultFen=p_u_424
 		v_u_294((res.best or res.terminal or "No move").."  ["..sfLastSrc.."]")
 		if v_u_271.Hints and res.best then v_u_313(res.best) end
 		v_u_404(res,#p_u_423.ucis)
