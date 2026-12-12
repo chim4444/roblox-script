@@ -30,7 +30,10 @@ local hitboxConn    = nil
 
 local maxServeEnabled = false
 local maxSpikeEnabled = false
-local maxSpikeCharge  = 0.95
+-- TSH spike boost is ADDITIVE: this many percent is added on top of your own charge
+-- (your 75 + boost 25 = 100). charge is assumed 0..1 so percent / 100 is added.
+local maxSpikeBonus   = 25
+local MAX_CHARGE      = 1      -- ceiling for the combined charge (1 = 100%)
 local maxHook         = nil
 
 local shiftlockEnabled    = false
@@ -422,8 +425,10 @@ local function setupMaxHook()
 				if typeof(args[1]) == "table" then
 					local data = args[1]
 					if data.Move == "Spike" then
-						data.Charge = maxSpikeCharge
-						data.SpecialCharge = maxSpikeCharge
+						-- ADD the boost on top of whatever charge the game sent
+						local add = maxSpikeBonus / 100
+						data.Charge        = math.clamp((tonumber(data.Charge) or 0) + add, 0, MAX_CHARGE)
+						data.SpecialCharge = math.clamp((tonumber(data.SpecialCharge) or 0) + add, 0, MAX_CHARGE)
 					end
 				end
 				return maxHook(self, unpack(args))
@@ -583,6 +588,29 @@ if Window._gui then
 	Window._gui.Parent = PG
 end
 
+-- slider + typed number box, kept in sync both ways.
+-- typing a number goes through slider:Set, so it snaps to the step and clamps to the range.
+local function CreateTypedSlider(section, cfg, apply)
+	local input
+	local slider = section:CreateSlider({
+		name = cfg.name, range = cfg.range, value = cfg.value,
+		increment = cfg.increment, suffix = cfg.suffix or "",
+		callback = function(v)
+			apply(v)
+			if input then input:Set(tostring(v), true) end
+		end
+	})
+	input = section:CreateInput({
+		name = cfg.name .. " (type)", numeric = true,
+		value = tostring(cfg.value), placeholder = "type a number",
+		callback = function(text)
+			local n = tonumber(text)
+			if n then slider:Set(n) end
+		end
+	})
+	return slider, input
+end
+
 -- ===== MAIN TAB =====
 local MainTab = Window:CreateTab({ name = "Main" })
 
@@ -591,10 +619,12 @@ HitboxSection:CreateToggle({
 	name = "Hitbox Extender", value = hitboxEnabled,
 	callback = function(v) toggleHitbox(v) end
 })
-HitboxSection:CreateSlider({
-	name = "Hitbox Size", range = {1,8}, value = hitboxSize, increment = 0.05, suffix = "",
-	callback = function(v) hitboxSize=v; if hitboxEnabled then updateHitboxes(v) end end
-})
+CreateTypedSlider(HitboxSection, {
+	name = "Hitbox Size", range = {1,8}, value = hitboxSize, increment = 0.05,
+}, function(v)
+	hitboxSize = v
+	if hitboxEnabled then updateHitboxes(v) end
+end)
 
 local SpikeSection = MainTab:CreateSection({ name = "Spike / Serve", side = "right" })
 SpikeSection:CreateToggle({
@@ -602,13 +632,12 @@ SpikeSection:CreateToggle({
 	callback = function(v) setMaxServe(v) end
 })
 SpikeSection:CreateToggle({
-	name = "Auto TSH Max Spike", value = maxSpikeEnabled,
+	name = "TSH Spike Boost (adds)", value = maxSpikeEnabled,
 	callback = function(v) setMaxSpike(v) end
 })
-SpikeSection:CreateSlider({
-	name = "Spike Charge", range = {0.50,1.00}, value = maxSpikeCharge, increment = 0.01, suffix = "",
-	callback = function(v) maxSpikeCharge=v end
-})
+CreateTypedSlider(SpikeSection, {
+	name = "Spike Boost", range = {0,100}, value = maxSpikeBonus, increment = 1, suffix = "%",
+}, function(v) maxSpikeBonus = v end)
 SpikeSection:CreateToggle({
 	name = "Silent Spike Button", value = silentSpikeEnabled,
 	callback = function(v)
@@ -635,10 +664,9 @@ MoveSection:CreateToggle({
 		if v and LP.Character then setupDesync(LP.Character) end
 	end
 })
-MoveSection:CreateSlider({
+CreateTypedSlider(MoveSection, {
 	name = "Desync Duration", range = {0.05,1.00}, value = desyncDuration, increment = 0.01, suffix = "s",
-	callback = function(v) desyncDuration=v end
-})
+}, function(v) desyncDuration = v end)
 
 local WarnSection = CharTab:CreateSection({ name = "Warning", side = "right" })
 WarnSection:CreateLabel("Recommended: 0.15")
