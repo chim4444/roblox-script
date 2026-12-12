@@ -672,12 +672,12 @@ if game.PlaceId == 130878180532794 and (v108 and v107) then
 	local v_u_269  = type(v268)=="function" and getgenv() or _G
 	local v270     = v_u_269.NoicRoChessStandalone
 	local v_u_271  = {
-		["Preset"]="Max",["Depth"]=32,["ThinkTime"]=12,["Strength"]=100,
+		["Preset"]="Quick",["Depth"]=10,["ThinkTime"]=0.3,["Strength"]=100,
 		["Lines"]=1,["AutoPlay"]=false,["Hints"]=true,["AutoRematch"]=false,
 		["SearchDelay"]=3,["MinDelay"]=0,["MaxDelay"]=0,["ClockAware"]=true,
 		["OpponentAnalysis"]=false,["EngineAlerts"]=false,["AlertMinMoves"]=10,
 		["AlertMatchRate"]=90,["PuzzleAutoSolve"]=false,
-		["UnlockCosmetics"]=true,
+		["UnlockCosmetics"]=true,["RemoteDepth"]=10,
 	}
 	if v270 then
 		local s = v270.Settings
@@ -710,9 +710,24 @@ if game.PlaceId == 130878180532794 and (v108 and v107) then
 		return game:HttpGet(url)
 	end
 
-	local function sfRemote(pos, depth)
-		local url = SF_URL .. "?fen=" .. v_u_105:UrlEncode(pos:getFen()) .. "&depth=" .. depth
-		local body = sfGet(url)
+	-- hard timeout so a slow api never freezes a move
+	local function sfFetch(url, timeout)
+		local done, body, err = false, nil, nil
+		task.spawn(function()
+			local ok, r = pcall(sfGet, url)
+			if ok then body = r else err = r end
+			done = true
+		end)
+		local t0 = v_u_120()
+		while not done and v_u_120() - t0 < timeout do task.wait(0.05) end
+		if not done then error("timeout") end
+		if err then error(err) end
+		return body
+	end
+
+	local function sfRemote(fen, side, depth)
+		local url = SF_URL .. "?fen=" .. v_u_105:UrlEncode(fen) .. "&depth=" .. depth
+		local body = sfFetch(url, 4)
 		local d = v_u_105:JSONDecode(body)
 		if type(d) ~= "table" or d.success ~= true then
 			error("sf: " .. tostring(body):sub(1, 120))
@@ -726,7 +741,7 @@ if game.PlaceId == 130878180532794 and (v108 and v107) then
 			score = sign * (30000 - 2 * math.abs(d.mate))
 		else
 			local cp = math.floor((tonumber(d.evaluation) or 0) * 100)
-			score = SF_WHITE_POV and cp or cp * pos.side
+			score = SF_WHITE_POV and cp or cp * side
 		end
 		local pv = {}
 		for m in tostring(d.continuation or best):gmatch("%S+") do pv[#pv + 1] = m end
@@ -734,53 +749,82 @@ if game.PlaceId == 130878180532794 and (v108 and v107) then
 		return best, score, pv
 	end
 
+	-- Stockfish is primary. A short local search runs in parallel so hint arrows
+	-- show instantly; Stockfish replaces them when it answers. Local result is
+	-- the fallback if the api fails or times out.
 	v_u_267 = function(p247, p248, p249)
 		local o = p249 or {}
 		local why
 		if (o.strength or 100) < 100 then why = "strength<100"
 		elseif math.floor(o.lines or 1) > 1 then why = "multi-line"
 		elseif v_u_120() < sfMuteUntil then why = "remote muted 60s" end
-		if not why then
-			local ok, res = pcall(function()
-				local pos = o.position or v_u_246(p247, p248)
-				if #pos:legalMoves() == 0 then return nil end -- terminal: local handles it
-				local t0 = v_u_120()
-				local depth = math.clamp(math.floor(o.depth or 15), 1, 15)
-				local best, score, pv, lastErr
-				for _ = 1, 2 do
-					local okA, a, b, c = pcall(sfRemote, pos, depth)
-					if okA then best, score, pv = a, b, c; break end
-					lastErr = a
-					task.wait(0.3)
-				end
-				if not best then error(lastErr) end
-				if o.cancelled and o.cancelled() then return { cancelled = true } end
-				local mv = pos:moveFromUci(best)
-				if not mv or mv == 0 then error("sf: illegal move " .. best) end
-				return {
-					best = best, score = score, depth = depth, nodes = 0,
-					elapsed = v_u_120() - t0,
-					lines = { { moves = pv, score = score } },
-				}
-			end)
-			if ok and res then
-				sfFails = 0
-				if res.cancelled then return nil end
-				sfLastSrc = "SF d" .. res.depth
-				if o.progress then o.progress(res) end
-				return res
-			elseif not ok then
-				sfFails = sfFails + 1
-				why = "remote failed"
-				warn("[Noic RoChess] remote engine: " .. tostring(res))
-				if sfFails >= 3 then sfFails = 0; sfMuteUntil = v_u_120() + 60 end
-			else
-				why = "terminal"
-			end
+		if why then
+			local r = v_u_267Local(p247, p248, o)
+			sfLastSrc = "LOCAL d" .. tostring(r and r.depth or 0) .. " (" .. why .. ")"
+			return r
 		end
-		local lres = v_u_267Local(p247, p248, p249)
-		sfLastSrc = "LOCAL d" .. tostring(lres and lres.depth or 0) .. " (" .. tostring(why) .. ")"
-		return lres
+
+		local pos = o.position or v_u_246(p247, p248)
+		if #pos:legalMoves() == 0 then
+			return v_u_267Local(p247, p248, o) -- terminal: local reports it
+		end
+		local fen, side = pos:getFen(), pos.side
+		local t0 = v_u_120()
+
+		local remoteDone, localRes, localFinished = false, nil, false
+		local lo = table.clone(o)
+		lo.position  = pos -- local search owns this object; remote only uses the fen string
+		lo.seconds   = math.min(o.seconds or 3, 1.2)
+		lo.depth     = math.min(o.depth or 12, 12)
+		lo.cancelled = function() return remoteDone or (o.cancelled and o.cancelled()) or false end
+		lo.progress  = function(p) if not remoteDone and o.progress then o.progress(p) end end
+		task.spawn(function()
+			local ok, r = pcall(v_u_267Local, p247, p248, lo)
+			if ok then localRes = r end
+			localFinished = true
+		end)
+
+		local depth = math.clamp(math.floor(v_u_271.RemoteDepth or 12), 1, 15)
+		local best, score, pv, err
+		for _ = 1, 2 do
+			local okA, a, b, c = pcall(sfRemote, fen, side, depth)
+			if okA then best, score, pv = a, b, c; break end
+			err = a
+			if tostring(a):find("timeout", 1, true) then break end
+			task.wait(0.2)
+		end
+		if best then
+			local mv = v_u_109.new(fen):moveFromUci(best)
+			if not mv or mv == 0 then err = "illegal move " .. best; best = nil end
+		end
+
+		if best then
+			remoteDone = true
+			if o.cancelled and o.cancelled() then return nil end
+			sfFails = 0
+			sfLastSrc = "SF d" .. depth
+			local res = {
+				best = best, score = score, depth = depth, nodes = 0,
+				elapsed = v_u_120() - t0,
+				lines = { { moves = pv, score = score } },
+			}
+			if o.progress then o.progress(res) end
+			return res
+		end
+
+		sfFails = sfFails + 1
+		warn("[Noic RoChess] remote engine: " .. tostring(err))
+		if sfFails >= 3 then sfFails = 0; sfMuteUntil = v_u_120() + 60 end
+		local w0 = v_u_120()
+		while not localFinished and v_u_120() - w0 < 2 do task.wait(0.05) end
+		remoteDone = true
+		if o.cancelled and o.cancelled() then return nil end
+		sfLastSrc = "LOCAL d" .. tostring(localRes and localRes.depth or 0) .. " (remote failed)"
+		if localRes then return localRes end
+		local o2 = table.clone(o)
+		o2.position = nil
+		o2.seconds = math.min(o.seconds or 3, 2.5)
+		return v_u_267Local(p247, p248, o2)
 	end
 
 	-- ── cosmetics unlock (client-side visuals, equips persist to disk) ────
@@ -1358,7 +1402,7 @@ if game.PlaceId == 130878180532794 and (v108 and v107) then
 		if v_u_269.NoicRoChessStandalone==v_u_277 then v_u_269.NoicRoChessStandalone=nil end
 	end
 	local v_u_464={
-		["Quick"] ={Depth=10,ThinkTime=0.6,Strength=100,Lines=1,MinDelay=0,  MaxDelay=0},
+		["Quick"] ={Depth=10,RemoteDepth=10,ThinkTime=0.3,Strength=100,Lines=1,MinDelay=0,  MaxDelay=0},
 		["Balanced"]={Depth=20,ThinkTime=3,  Strength=85, Lines=1,MinDelay=0.3,MaxDelay=1},
 		["Max"]  ={Depth=32,ThinkTime=12, Strength=100,Lines=1,MinDelay=0,  MaxDelay=0},
 	}
@@ -1442,7 +1486,8 @@ if game.PlaceId == 130878180532794 and (v108 and v107) then
 		})
 		v498(v492,"Auto play","AutoPlay")
 		v498(v492,"Board hints","Hints")
-		v509Ex(v492,"Depth limit","Depth",   1,  32, 1,  "",  true)
+		v509Ex(v492,"Stockfish depth","RemoteDepth",6,15,1)
+		v509Ex(v492,"Local engine depth","Depth",   1,  32, 1,  "",  true)
 		v509Ex(v492,"Strength",   "Strength",25, 100,1,  "%", true)
 		v509Ex(v493,"Think time", "ThinkTime",0.1,45,0.1,"s", true)
 		v498(v493,"Clock-aware search","ClockAware")
