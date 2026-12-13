@@ -211,17 +211,28 @@ local effectShowing   = false
 local effectConns     = {}
 
 local function getEffectList()
+	local list, seen = {}, {}
+	local function add(name)
+		if not seen[name] then seen[name] = true; list[#list+1] = name end
+	end
 	local assets = ReplicatedStorage:FindFirstChild("Assets")
 	local se = assets and assets:FindFirstChild("ScoreEffect")
-	local list = se and scanFolder(se, function(v) return v:IsA("ModuleScript") end) or {}
+	if se then
+		-- every class: newer effects aren't necessarily ModuleScripts
+		for _, v in ipairs(se:GetChildren()) do add(v.Name) end
+	end
+	local ents = ReplicatedStorage:FindFirstChild("Content")
+	ents = ents and ents:FindFirstChild("Item")
+	ents = ents and ents:FindFirstChild("Entities")
+	if ents then
+		for _, v in ipairs(ents:GetChildren()) do
+			if v.Name:match("ScoreEffect$") then add(v.Name) end
+		end
+	end
 	local eff = assets and assets:FindFirstChild("Effects")
 	if eff then
 		for _, name in ipairs({"GroundHit1","GroundHit2","SupernovaScoreEffect"}) do
-			if eff:FindFirstChild(name) then
-				local found = false
-				for _, e in ipairs(list) do if e == name then found=true; break end end
-				if not found then table.insert(list, name) end
-			end
+			if eff:FindFirstChild(name) then add(name) end
 		end
 	end
 	if #list == 0 then list = {"SupernovaScoreEffect","GroundHit1","GroundHit2"} end
@@ -275,6 +286,76 @@ end
 local function teardownEffectHook()
 	for _, c in ipairs(effectConns) do c:Disconnect() end; effectConns = {}
 	effectTriggered=false; effectShowing=false
+end
+
+-- ---- jersey changer ----
+local jerseyEnabled   = false
+local jerseySkin      = "ClassicJersey"
+local jerseyColor     = "Purple Team"
+local jerseyOriginals = {}
+local jerseyConns     = {}
+local CLOTHING = {Shirt = "ShirtTemplate", Pants = "PantsTemplate"}
+
+local function jerseyAssetFolder()
+	local a = ReplicatedStorage:FindFirstChild("Assets")
+	return a and a:FindFirstChild("Jersey")
+end
+
+local function getJerseyList()
+	local list = scanFolder(jerseyAssetFolder(), function() return true end)
+	return #list > 0 and list or {"ClassicJersey"}
+end
+
+local function jerseySource(class)
+	local f = jerseyAssetFolder()
+	local j = f and f:FindFirstChild(jerseySkin)
+	local team = j and j:FindFirstChild(jerseyColor)
+	return team and team:FindFirstChild(class)
+end
+
+local function applyClothing(item)
+	local prop = CLOTHING[item.ClassName]
+	if not prop then return end
+	local src = jerseySource(item.ClassName)
+	if not src then return end
+	if not jerseyOriginals[item] then
+		jerseyOriginals[item] = {template = item[prop], color = item.Color3}
+	end
+	item[prop] = src[prop]
+	item.Color3 = src.Color3
+end
+
+local function watchClothing(item)
+	local prop = CLOTHING[item.ClassName]
+	if not prop then return end
+	applyClothing(item)
+	-- the game re-dresses you on team swaps: remember its value, put ours back
+	jerseyConns[#jerseyConns+1] = item:GetPropertyChangedSignal(prop):Connect(function()
+		local src = jerseySource(item.ClassName)
+		if src and item[prop] ~= src[prop] then
+			if jerseyOriginals[item] then jerseyOriginals[item].template = item[prop] end
+			applyClothing(item)
+		end
+	end)
+end
+
+local function teardownJersey()
+	for _, c in ipairs(jerseyConns) do c:Disconnect() end
+	table.clear(jerseyConns)
+	for item, orig in pairs(jerseyOriginals) do
+		if item.Parent then
+			item[CLOTHING[item.ClassName]] = orig.template
+			item.Color3 = orig.color
+		end
+	end
+	table.clear(jerseyOriginals)
+end
+
+local function setupJersey(char)
+	teardownJersey()
+	if not jerseyEnabled or not char then return end
+	for _, c in ipairs(char:GetChildren()) do watchClothing(c) end
+	jerseyConns[#jerseyConns+1] = char.ChildAdded:Connect(watchClothing)
 end
 
 -- ===================== SILENT SPIKE =====================
@@ -730,6 +811,50 @@ BallSection:CreateButton({
 	end
 })
 
+-- ===== JERSEY CHANGER =====
+local JerseySection = VisTab:CreateSection({ name = "Jersey Changer", side = "left" })
+
+local jerseyList = getJerseyList()
+
+JerseySection:CreateToggle({
+	name = "Jersey Changer", value = false,
+	callback = function(v)
+		jerseyEnabled = v
+		setupJersey(LP.Character)
+	end
+})
+
+local jerseyDropdown = JerseySection:CreateDropdown({
+	name    = "Jersey",
+	options = jerseyList,
+	value   = table.find(jerseyList, jerseySkin) and jerseySkin or jerseyList[1],
+	callback = function(v)
+		if v then
+			jerseySkin = v
+			setupJersey(LP.Character)
+		end
+	end
+})
+
+JerseySection:CreateDropdown({
+	name    = "Jersey Color",
+	options = {"Black Team", "Orange Team", "Purple Team", "Red Team", "White Team"},
+	value   = jerseyColor,
+	callback = function(v)
+		if v then
+			jerseyColor = v
+			setupJersey(LP.Character)
+		end
+	end
+})
+
+JerseySection:CreateButton({
+	name = "Refresh Jersey List",
+	callback = function()
+		jerseyDropdown:Refresh(getJerseyList())
+	end
+})
+
 -- ===== PLAYER CARD CHANGER =====
 local CardSection = VisTab:CreateSection({ name = "Player Card", side = "right" })
 
@@ -808,6 +933,7 @@ InfoSection:CreateButton({
 		teardownCardHook()
 		teardownEffectHook()
 		ballEnabled = false; refreshAllBalls()
+		jerseyEnabled = false; teardownJersey()
 		if hitboxConn then hitboxConn:Disconnect() end
 		if facingConn then facingConn:Disconnect() end
 		if desyncConn then desyncConn:Disconnect() end
@@ -819,6 +945,7 @@ LP.CharacterAdded:Connect(function(char)
 	task.wait(0.35)
 	if shiftlockEnabled then setupShiftlock(char) end
 	if asyncDesyncEnabled then setupDesync(char) end
+	if jerseyEnabled then setupJersey(char) end
 	if cardEnabled then
 		task.wait(1); teardownCardHook(); setupCardHook()
 	end
