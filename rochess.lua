@@ -23,6 +23,7 @@ if game.PlaceId == 130878180532794 and (v108 and v107) then
 	-- endgame king centralization. Verifies board layout; disables silently
 	-- if anything doesn't line up.
 	local vEvalMap = nil
+	local ovT = { wP = {}, bP = {}, wPmax = {}, wPmin = {}, bPmax = {}, bPmin = {}, wRf = {}, bRf = {} }
 	local function vEvalOverlay(pos)
 		local M = vEvalMap
 		if not M then return 0 end
@@ -30,15 +31,13 @@ if game.PlaceId == 130878180532794 and (v108 and v107) then
 		if type(b) ~= "table" then return 0 end
 		local ws = M.whiteSign
 		local sq = M.sq
-		local wP  = { 0,0,0,0,0,0,0,0,0 }
-		local bP  = { 0,0,0,0,0,0,0,0,0 }
-		local wPmax = { 0,0,0,0,0,0,0,0,0 }
-		local wPmin = { 9,9,9,9,9,9,9,9,9 }
-		local bPmax = { 0,0,0,0,0,0,0,0,0 }
-		local bPmin = { 9,9,9,9,9,9,9,9,9 }
+		local wP, bP, wPmax, wPmin, bPmax, bPmin = ovT.wP, ovT.bP, ovT.wPmax, ovT.wPmin, ovT.bPmax, ovT.bPmin
+		for i = 1, 9 do
+			wP[i] = 0; bP[i] = 0; wPmax[i] = 0; wPmin[i] = 9; bPmax[i] = 0; bPmin[i] = 9
+		end
 		local wB, bB = 0, 0
 		local wKf, wKr, bKf, bKr = 0,0,0,0
-		local wRf, bRf = {}, {}
+		local wRf, bRf = ovT.wRf, ovT.bRf -- only indices <= wRn / bRn are read
 		local wRn, bRn = 0, 0
 		local heavy = 0
 		for f = 1, 8 do
@@ -650,7 +649,7 @@ if game.PlaceId == 130878180532794 and (v108 and v107) then
 		v255.seconds   = math.clamp(v250.seconds or 3, 0.05, 45)
 		v255.depth     = math.clamp(math.floor(v250.depth or 18), 1, 32)
 		v255.lines     = math.clamp(math.floor(v250.lines or 1), v252 < 100 and 3 or 1, 3)
-		v255.slice     = math.clamp(v250.slice or 0.05, 0.01, 0.1)
+		v255.slice     = math.clamp(v250.slice or 0.01, 0.01, 0.1)
 		v255.cancelled = v250.cancelled or function() return false end
 		v255.progress  = v250.progress
 		local v263 = v_u_237(v254, v255)
@@ -862,6 +861,8 @@ if game.PlaceId == 130878180532794 and (v108 and v107) then
 		end
 		return true
 	end
+	local sfFenShown = false
+	local sfLastWarn = -100
 	local castleFix = { e1h1 = "e1g1", e1a1 = "e1c1", e8h8 = "e8g8", e8a8 = "e8c8" }
 
 	-- Remote engines are primary. A short local search runs in parallel so hint
@@ -890,6 +891,7 @@ if game.PlaceId == 130878180532794 and (v108 and v107) then
 			return v_u_267Local(p247, p248, o) -- terminal: local reports it
 		end
 		local fen, side = pos:getFen(), pos.side
+		if not sfFenShown then sfFenShown = true; print("[Noic RoChess] fen sample: " .. fen) end
 		local t0 = v_u_120()
 
 		local remoteDone, localRes, localFinished = false, nil, false
@@ -927,7 +929,7 @@ if game.PlaceId == 130878180532794 and (v108 and v107) then
 						P.fails = 0
 					else
 						okA = false
-						a = "illegal move " .. tostring(a)
+						a = "illegal move " .. tostring(a) .. " @ " .. fen
 					end
 				end
 				if not okA then
@@ -960,7 +962,12 @@ if game.PlaceId == 130878180532794 and (v108 and v107) then
 			return res
 		end
 
-		warn("[Noic RoChess] remote engines failed, last: " .. tostring(err))
+		-- misses are normal (db has no such position): stay quiet. real failures: one line per 30s.
+		local em = tostring(err)
+		if not (em:find("MISS", 1, true) or em:find("404", 1, true)) and v_u_120() - sfLastWarn > 30 then
+			sfLastWarn = v_u_120()
+			warn("[Noic RoChess] remote engines failed, last: " .. em)
+		end
 		local w0 = v_u_120()
 		while not localFinished and v_u_120() - w0 < 2 do task.wait(0.05) end
 		remoteDone = true
@@ -1700,7 +1707,8 @@ if game.PlaceId == 130878180532794 and (v108 and v107) then
 			["value"]=v_u_271.Preset,["callback"]=v_u_468
 		})
 		v498(v492,"Auto play","AutoPlay")
-		v498(v492,"Board hints","Hints")		v509Ex(v492,"Depth","Depth",6,15,1,"",true)
+		v498(v492,"Board hints","Hints")
+		v509Ex(v492,"Depth","Depth",6,15,1,"",true)
 		v509Ex(v492,"Strength",   "Strength",25, 100,1,  "%", true)
 		v509Ex(v493,"Think time", "ThinkTime",0.1,45,0.1,"s", true)
 		v498(v493,"Clock-aware search","ClockAware")
