@@ -677,7 +677,7 @@ if game.PlaceId == 130878180532794 and (v108 and v107) then
 		["SearchDelay"]=3,["MinDelay"]=0,["MaxDelay"]=0,["ClockAware"]=true,
 		["OpponentAnalysis"]=false,["EngineAlerts"]=false,["AlertMinMoves"]=10,
 		["AlertMatchRate"]=90,["PuzzleAutoSolve"]=false,
-		["UnlockCosmetics"]=true,["RemoteDepth"]=10,
+		["UnlockCosmetics"]=true,
 	}
 	if v270 then
 		local s = v270.Settings
@@ -689,6 +689,7 @@ if game.PlaceId == 130878180532794 and (v108 and v107) then
 		if type(v270.Unload)=="function" then pcall(v270.Unload) end
 	end
 
+	v_u_271.Depth = math.clamp(tonumber(v_u_271.Depth) or 10, 6, 15) -- saved 32 from the old Max preset
 	-- ── stockfish.online primary engine, local luau search as fallback ────
 	local SF_URL       = "https://stockfish.online/api/s/v2.php"
 	-- FILL: "evaluation" POV isn't in the docs. analyse a position where black is
@@ -698,16 +699,17 @@ if game.PlaceId == 130878180532794 and (v108 and v107) then
 	local sfLastSrc = "?"
 	local v_u_267Local = v_u_267
 	local sfReq = request or http_request or (syn and syn.request) or (http and http.request)
+	local sfMethod, sfReqOK = "httpget", true -- decided by the startup net probe
 
 	local function sfGet(url)
-		if sfReq then
+		if sfMethod == "request" and sfReq then
 			local ok, r = pcall(sfReq, { Url = url, Method = "GET" })
 			if ok and type(r) == "table" and type(r.Body) == "string" and r.Body ~= "" then
 				if r.StatusCode and r.StatusCode ~= 200 then error("http " .. tostring(r.StatusCode)) end
 				return r.Body
 			end
 		end
-		return game:HttpGet(url)
+		return game:HttpGet(url, true)
 	end
 
 	-- hard timeout so a slow api never freezes a move
@@ -749,18 +751,136 @@ if game.PlaceId == 130878180532794 and (v108 and v107) then
 		return best, score, pv
 	end
 
-	-- Stockfish is primary. A short local search runs in parallel so hint arrows
-	-- show instantly; Stockfish replaces them when it answers. Local result is
-	-- the fallback if the api fails or times out.
+	-- ── provider chain: Lichess cloud eval -> chess-api.com -> stockfish.online -> local ──
+	local function withTimeout(fn, timeout)
+		local done, ok, res = false, false, nil
+		task.spawn(function()
+			ok, res = pcall(fn)
+			done = true
+		end)
+		local t0 = v_u_120()
+		while not done and v_u_120() - t0 < timeout do task.wait(0.05) end
+		if not done then error("timeout") end
+		if not ok then error(res) end
+		return res
+	end
+
+	-- Lichess cached analysis. 404 = position not cached (normal, not a failure).
+	-- cp / mate are white-POV.
+	local function lichessRemote(fen, side, depth, timeout, low)
+		local body = sfFetch("https://lichess.org/api/cloud-eval?fen=" .. v_u_105:UrlEncode(fen) .. "&multiPv=1", timeout)
+		local d = v_u_105:JSONDecode(body)
+		local pv1 = type(d) == "table" and type(d.pvs) == "table" and d.pvs[1]
+		if type(pv1) ~= "table" or type(pv1.moves) ~= "string" then error("lichess: no pv") end
+		local pv = {}
+		for m in pv1.moves:gmatch("%S+") do pv[#pv + 1] = m end
+		if #pv == 0 then error("lichess: empty pv") end
+		local score
+		if type(pv1.mate) == "number" and pv1.mate ~= 0 then
+			score = (pv1.mate > 0 and 1 or -1) * (30000 - 2 * math.abs(pv1.mate))
+		else
+			score = math.floor(tonumber(pv1.cp) or 0)
+		end
+		return pv[1], score, pv, tonumber(d.depth) or 0
+	end
+
+	-- chess-api.com: POST json. eval is in pawns, negative favours black (white-POV).
+	local function chessApiRemote(fen, side, depth, timeout, low)
+		local payload = v_u_105:JSONEncode({ fen = fen, depth = low and 12 or 18, variants = 1, maxThinkingTime = 100 })
+		local r = withTimeout(function()
+			local url, ct = "https://chess-api.com/v1", "application/json"
+			if sfReq and sfReqOK then
+				local rr = sfReq({ Url = url, Method = "POST", Headers = { ["Content-Type"] = ct }, Body = payload })
+				if type(rr) == "table" and type(rr.Body) == "string" and rr.Body ~= "" then return rr end
+			end
+			-- executors without a working request(): try the game:Http* POST helpers
+			local tries = {
+				function() return game:HttpPostAsync(url, payload, ct) end,
+				function() return game:HttpPost(url, payload, ct) end,
+			}
+			for _, f in ipairs(tries) do
+				local okP, body = pcall(f)
+				if okP and type(body) == "string" and body ~= "" then return { Body = body, StatusCode = 200 } end
+			end
+			error("no working POST method")
+		end, timeout)
+		if type(r) ~= "table" or type(r.Body) ~= "string" or r.Body == "" then error("chess-api: empty reply") end
+		if r.StatusCode and r.StatusCode ~= 200 then error("http " .. tostring(r.StatusCode)) end
+		local d = v_u_105:JSONDecode(r.Body)
+		if type(d) ~= "table" or type(d.move) ~= "string" or #d.move < 4 then
+			error("chess-api: " .. r.Body:sub(1, 100))
+		end
+		local score
+		if type(d.mate) == "number" and d.mate ~= 0 then
+			score = (d.mate > 0 and 1 or -1) * (30000 - 2 * math.abs(d.mate))
+		else
+			local pawns = tonumber(d.eval)
+			if pawns then score = math.floor(pawns * 100)
+			else score = math.floor(tonumber(d.centipawns) or 0) end
+		end
+		local pv = { d.move }
+		if type(d.continuationArr) == "table" then
+			local start = (d.continuationArr[1] == d.move) and 2 or 1
+			for i = start, #d.continuationArr do
+				if type(d.continuationArr[i]) == "string" then pv[#pv + 1] = d.continuationArr[i] end
+			end
+		end
+		return d.move, score, pv, tonumber(d.depth) or 0
+	end
+
+	-- ChessDB cloud database (GET, plain text). "unknown" = position not stored: a miss, not a failure.
+	-- score assumed side-to-move POV; calibrated at load (cdbSTM).
+	local cdbSTM = true
+	local function chessdbRemote(fen, side, depth, timeout, low)
+		local body = sfFetch("https://www.chessdb.cn/cdb.php?action=querypv&board=" .. v_u_105:UrlEncode(fen), timeout)
+		body = tostring(body)
+		local sc = tonumber(body:match("score:(%-?%d+)"))
+		local pvs = body:match("pv:([^,]+)")
+		if not sc or not pvs then error("MISS chessdb: " .. body:sub(1, 30)) end
+		local pv = {}
+		for m in pvs:gmatch("[^|%s]+") do pv[#pv + 1] = m end
+		if #pv == 0 then error("MISS chessdb: empty pv") end
+		local score = math.clamp(cdbSTM and sc * side or sc, -30000, 30000)
+		return pv[1], score, pv, tonumber(body:match("depth:(%d+)")) or 0
+	end
+
+	local function sfProvider(fen, side, depth, timeout, low)
+		local b, s, p = sfRemote(fen, side, depth, timeout)
+		return b, s, p, depth
+	end
+
+	local providers = {
+		{ name = "LICHESS",  run = lichessRemote,  timeout = 2,   lowTimeout = 1.0, fails = 0, muteUntil = 0 },
+		{ name = "CHESSDB",  run = chessdbRemote,  timeout = 3,   lowTimeout = 1.2, fails = 0, muteUntil = 0 },
+		{ name = "CHESSAPI", run = chessApiRemote, timeout = 3,   lowTimeout = 1.5, fails = 0, muteUntil = 0, threshold = 1, muteFor = 180 },
+		{ name = "SF",       run = sfProvider,     timeout = 8,   lowTimeout = 1.5, fails = 0, muteUntil = 0, threshold = 2, muteFor = 60 },
+	}
+	local function allMuted()
+		local now = v_u_120()
+		for _, P in ipairs(providers) do
+			if now >= P.muteUntil then return false end
+		end
+		return true
+	end
+	local castleFix = { e1h1 = "e1g1", e1a1 = "e1c1", e8h8 = "e8g8", e8a8 = "e8c8" }
+
+	-- Remote engines are primary. A short local search runs in parallel so hint
+	-- arrows show instantly; the remote result replaces them when it answers.
+	-- The local result is the fallback if every remote provider fails.
 	v_u_267 = function(p247, p248, p249)
 		local o = p249 or {}
 		local why
 		if (o.strength or 100) < 100 then why = "strength<100"
 		elseif o.localOnly then why = "opponent analysis"
 		elseif math.floor(o.lines or 1) > 1 then why = "multi-line"
-		elseif v_u_120() < sfMuteUntil then why = "remote muted 60s" end
+		elseif allMuted() then why = "remote muted 60s" end
 		if why then
-			local r = v_u_267Local(p247, p248, o)
+			local oo = o
+			if why == "remote muted 60s" then
+				oo = table.clone(o)
+				oo.seconds = math.max(o.seconds or 3, ((o.clock or math.huge) < 15) and 0.6 or 2)
+			end
+			local r = v_u_267Local(p247, p248, oo)
 			sfLastSrc = "LOCAL d" .. tostring(r and r.depth or 0) .. " (" .. why .. ")"
 			return r
 		end
@@ -785,30 +905,54 @@ if game.PlaceId == 130878180532794 and (v108 and v107) then
 			localFinished = true
 		end)
 
-		local depth = math.clamp(math.floor(v_u_271.RemoteDepth or 12), 1, 15)
-		-- low clock: shallower search, short timeout, local result is already running as backup
+		local depth = math.clamp(math.floor(v_u_271.Depth or 10), 1, 15)
+		-- low clock: shallower search, short timeouts, local result is already running as backup
 		local low = (o.clock or math.huge) < 15
 		if low then depth = math.min(depth, 8) end
-		local best, score, pv, err
-		for _ = 1, 2 do
-			local okA, a, b, c = pcall(sfRemote, fen, side, depth, low and 1.5 or 4)
-			if okA then best, score, pv = a, b, c; break end
-			err = a
-			if low or tostring(a):find("timeout", 1, true) then break end
-			task.wait(0.2)
-		end
-		if best then
-			local mv = v_u_109.new(fen):moveFromUci(best)
-			if not mv or mv == 0 then err = "illegal move " .. best; best = nil end
+
+		local best, score, pv, err, src, rdepth
+		for _, P in ipairs(providers) do
+			if not best and v_u_120() >= P.muteUntil then
+				if o.cancelled and o.cancelled() then break end
+				local okA, a, b, c, dd = pcall(P.run, fen, side, depth, low and P.lowTimeout or P.timeout, low)
+				if okA then
+					local chk = v_u_109.new(fen)
+					local mv = chk:moveFromUci(a)
+					if (not mv or mv == 0) and castleFix[a] then
+						a = castleFix[a]; c[1] = a
+						mv = chk:moveFromUci(a)
+					end
+					if mv and mv ~= 0 then
+						best, score, pv, rdepth, src = a, b, c, dd, P.name
+						P.fails = 0
+					else
+						okA = false
+						a = "illegal move " .. tostring(a)
+					end
+				end
+				if not okA then
+					err = P.name .. ": " .. tostring(a)
+					-- 404 from lichess just means "not cached": not a failure
+					if not (tostring(a):find("404", 1, true) or tostring(a):find("MISS", 1, true)) then
+						if tostring(a):find("429", 1, true) then -- rate limited: back off hard
+							P.fails = 0; P.muteUntil = v_u_120() + 90
+						else
+							P.fails = P.fails + 1
+							if P.fails >= (P.threshold or 3) then
+								P.fails = 0; P.muteUntil = v_u_120() + (P.muteFor or 60)
+							end
+						end
+					end
+				end
+			end
 		end
 
 		if best then
 			remoteDone = true
 			if o.cancelled and o.cancelled() then return nil end
-			sfFails = 0
-			sfLastSrc = "SF d" .. depth
+			sfLastSrc = src .. " d" .. tostring(rdepth or depth)
 			local res = {
-				best = best, score = score, depth = depth, nodes = 0,
+				best = best, score = score, depth = rdepth or depth, nodes = 0,
 				elapsed = v_u_120() - t0,
 				lines = { { moves = pv, score = score } },
 			}
@@ -816,20 +960,62 @@ if game.PlaceId == 130878180532794 and (v108 and v107) then
 			return res
 		end
 
-		sfFails = sfFails + 1
-		warn("[Noic RoChess] remote engine: " .. tostring(err))
-		if sfFails >= 3 then sfFails = 0; sfMuteUntil = v_u_120() + 60 end
+		warn("[Noic RoChess] remote engines failed, last: " .. tostring(err))
 		local w0 = v_u_120()
 		while not localFinished and v_u_120() - w0 < 2 do task.wait(0.05) end
 		remoteDone = true
 		if o.cancelled and o.cancelled() then return nil end
 		sfLastSrc = "LOCAL d" .. tostring(localRes and localRes.depth or 0) .. " (remote failed)"
-		if localRes then return localRes end
+		-- every remote source failed: give the local engine a real budget (tt is already warm)
 		local o2 = table.clone(o)
 		o2.position = nil
-		o2.seconds = math.min(o.seconds or 3, 2.5)
-		return v_u_267Local(p247, p248, o2)
+		o2.seconds = math.max(o.seconds or 3, low and 0.6 or 2)
+		local r2 = v_u_267Local(p247, p248, o2)
+		if r2 then return r2 end
+		return localRes
 	end
+
+	-- net probe: tests game:HttpGet and request() once at load and picks the one that returns.
+	-- look for the "[Noic RoChess] net probe" line in the console.
+	task.spawn(function()
+		local url = "https://lichess.org/api/cloud-eval?fen=" .. v_u_105:UrlEncode(v_u_109.START_FEN) .. "&multiPv=1"
+		local res = {}
+		local function try(name, fn)
+			local t0 = v_u_120()
+			local ok, body = pcall(withTimeout, fn, 6)
+			res[name] = ok and string.format("ok %dms", math.floor((v_u_120() - t0) * 1000))
+				or ("FAIL " .. tostring(body):sub(1, 50))
+			return ok
+		end
+		local okGet = try("HttpGet", function() return game:HttpGet(url, true) end)
+		local okReq = false
+		if sfReq then
+			okReq = try("request", function()
+				local r = sfReq({ Url = url, Method = "GET" })
+				if type(r) ~= "table" or type(r.Body) ~= "string" or r.Body == "" then error("empty reply") end
+				return r.Body
+			end)
+		end
+		sfReqOK = okReq
+		sfMethod = okGet and "httpget" or (okReq and "request" or "httpget")
+		print("[Noic RoChess] net probe | HttpGet: " .. res.HttpGet .. " | request: "
+			.. tostring(res.request or "n/a") .. " | using " .. sfMethod)
+	end)
+
+	-- chessdb POV calibration: after 1.f3 e5 2.g4 black plays Qh4#, so black to move is winning.
+	-- positive score => side-to-move POV.
+	task.spawn(function()
+		local fen = "rnbqkbnr/pppp1ppp/8/4p3/6P1/5P2/PPPPP2P/RNBQKBNR b KQkq - 0 2"
+		local ok, body = pcall(sfFetch, "https://www.chessdb.cn/cdb.php?action=querypv&board=" .. v_u_105:UrlEncode(fen), 8)
+		if not ok then print("[Noic RoChess] chessdb probe FAIL " .. tostring(body):sub(1, 50)); return end
+		local sc = tonumber(tostring(body):match("score:(%-?%d+)"))
+		if sc and sc ~= 0 then
+			cdbSTM = sc > 0
+			print("[Noic RoChess] chessdb POV: " .. (cdbSTM and "side-to-move" or "white") .. " (cal " .. sc .. ")")
+		else
+			print("[Noic RoChess] chessdb probe: " .. tostring(body):sub(1, 40))
+		end
+	end)
 
 	-- warm the connection so the first real move doesn't pay the cold-start cost
 	-- also calibrates the eval sign: black has rook vs bare king, black to move.
@@ -1431,9 +1617,9 @@ if game.PlaceId == 130878180532794 and (v108 and v107) then
 		if v_u_269.NoicRoChessStandalone==v_u_277 then v_u_269.NoicRoChessStandalone=nil end
 	end
 	local v_u_464={
-		["Quick"] ={Depth=10,RemoteDepth=10,ThinkTime=0.3,Strength=100,Lines=1,MinDelay=0,  MaxDelay=0},
-		["Balanced"]={Depth=20,ThinkTime=3,  Strength=85, Lines=1,MinDelay=0.3,MaxDelay=1},
-		["Max"]  ={Depth=32,ThinkTime=12, Strength=100,Lines=1,MinDelay=0,  MaxDelay=0},
+		["Quick"] ={Depth=10,ThinkTime=0.3,Strength=100,Lines=1,MinDelay=0,  MaxDelay=0},
+		["Balanced"]={Depth=12,ThinkTime=3,  Strength=85, Lines=1,MinDelay=0.3,MaxDelay=1},
+		["Max"]  ={Depth=15,ThinkTime=12, Strength=100,Lines=1,MinDelay=0,  MaxDelay=0},
 	}
 	local function v_u_468(preset)
 		if v_u_292 then return end; v_u_292=true; v_u_271.Preset=preset
@@ -1514,8 +1700,7 @@ if game.PlaceId == 130878180532794 and (v108 and v107) then
 			["value"]=v_u_271.Preset,["callback"]=v_u_468
 		})
 		v498(v492,"Auto play","AutoPlay")
-		v498(v492,"Board hints","Hints")		v509Ex(v492,"Stockfish depth","RemoteDepth",6,15,1)
-		v509Ex(v492,"Local engine depth","Depth",   1,  32, 1,  "",  true)
+		v498(v492,"Board hints","Hints")		v509Ex(v492,"Depth","Depth",6,15,1,"",true)
 		v509Ex(v492,"Strength",   "Strength",25, 100,1,  "%", true)
 		v509Ex(v493,"Think time", "ThinkTime",0.1,45,0.1,"s", true)
 		v498(v493,"Clock-aware search","ClockAware")
@@ -1594,7 +1779,7 @@ if game.PlaceId == 130878180532794 and (v108 and v107) then
 		vCos:CreateLabel("Client-side only")
 		vCos:CreateLabel("Equips saved to rochess_cosmetics.json")
 		local v529=v_u_283:CreateTab({["name"]="Hub"}):CreateSection("RoChess")
-		v529:CreateLabel("Local Luau engine + Stockfish.online")
+		v529:CreateLabel("Lichess + ChessDB + chess-api + Stockfish.online + local")
 		v529:CreateLabel("Menu key: Right Shift")
 		v529:CreateButton({["name"]="Unload",["callback"]=v_u_277.Unload})
 	end
