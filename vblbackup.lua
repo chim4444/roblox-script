@@ -257,17 +257,14 @@ local function setupEffectHook()
 	end)
 	if not ok or not HitGround then return end
 
-	-- args: pos, strong, ?, ?, skinName, scorer, normal
+	-- args (logged): 1 pos, 2 strong, 3 out of bounds, 4 number, 5 effect, 6 last hitter model, 7 normal
 	local function forward(...)
 		local args = table.pack(...)
-		for i = 1, args.n do
-			if tostring(args[i]) == LP.Name then
-				if effectSkin == "GroundHit1" then args[2], args[5] = false, nil
-				elseif effectSkin == "GroundHit2" then args[2], args[5] = true, nil
-				else args[5] = effectSkin end
-				args.n = math.max(args.n, 5)
-				break
-			end
+		local hitter = args[6]
+		if args[3] == false and typeof(hitter) == "Instance" and hitter.Name == LP.Name then
+			if effectSkin == "GroundHit1" then args[2], args[5] = false, nil
+			elseif effectSkin == "GroundHit2" then args[2], args[5] = true, nil
+			else args[5] = effectSkin end
 		end
 		for fn in pairs(effectGame) do
 			task.spawn(function(...)
