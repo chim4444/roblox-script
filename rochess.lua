@@ -725,9 +725,9 @@ if game.PlaceId == 130878180532794 and (v108 and v107) then
 		return body
 	end
 
-	local function sfRemote(fen, side, depth)
+	local function sfRemote(fen, side, depth, timeout)
 		local url = SF_URL .. "?fen=" .. v_u_105:UrlEncode(fen) .. "&depth=" .. depth
-		local body = sfFetch(url, 4)
+		local body = sfFetch(url, timeout or 4)
 		local d = v_u_105:JSONDecode(body)
 		if type(d) ~= "table" or d.success ~= true then
 			error("sf: " .. tostring(body):sub(1, 120))
@@ -756,6 +756,7 @@ if game.PlaceId == 130878180532794 and (v108 and v107) then
 		local o = p249 or {}
 		local why
 		if (o.strength or 100) < 100 then why = "strength<100"
+		elseif o.localOnly then why = "opponent analysis"
 		elseif math.floor(o.lines or 1) > 1 then why = "multi-line"
 		elseif v_u_120() < sfMuteUntil then why = "remote muted 60s" end
 		if why then
@@ -785,12 +786,15 @@ if game.PlaceId == 130878180532794 and (v108 and v107) then
 		end)
 
 		local depth = math.clamp(math.floor(v_u_271.RemoteDepth or 12), 1, 15)
+		-- low clock: shallower search, short timeout, local result is already running as backup
+		local low = (o.clock or math.huge) < 15
+		if low then depth = math.min(depth, 8) end
 		local best, score, pv, err
 		for _ = 1, 2 do
-			local okA, a, b, c = pcall(sfRemote, fen, side, depth)
+			local okA, a, b, c = pcall(sfRemote, fen, side, depth, low and 1.5 or 4)
 			if okA then best, score, pv = a, b, c; break end
 			err = a
-			if tostring(a):find("timeout", 1, true) then break end
+			if low or tostring(a):find("timeout", 1, true) then break end
 			task.wait(0.2)
 		end
 		if best then
@@ -828,8 +832,18 @@ if game.PlaceId == 130878180532794 and (v108 and v107) then
 	end
 
 	-- warm the connection so the first real move doesn't pay the cold-start cost
+	-- also calibrates the eval sign: black has rook vs bare king, black to move.
+	-- white-POV api => negative; side-to-move-POV api => positive.
 	task.spawn(function()
-		pcall(sfFetch, SF_URL .. "?fen=" .. v_u_105:UrlEncode(v_u_109.START_FEN) .. "&depth=1", 8)
+		local fen = "4k3/8/8/8/8/8/r7/4K3 b - - 0 1"
+		local ok, body = pcall(sfFetch, SF_URL .. "?fen=" .. v_u_105:UrlEncode(fen) .. "&depth=6", 8)
+		if not ok then return end
+		local ok2, d = pcall(function() return v_u_105:JSONDecode(body) end)
+		local ev = ok2 and type(d) == "table" and d.success == true and tonumber(d.evaluation)
+		if ev and ev ~= 0 then
+			SF_WHITE_POV = ev < 0
+			print("[Noic RoChess] eval POV: " .. (SF_WHITE_POV and "white" or "side-to-move") .. " (cal " .. ev .. ")")
+		end
 	end)
 
 	-- ── cosmetics unlock (client-side visuals, equips persist to disk) ────
@@ -1030,8 +1044,10 @@ if game.PlaceId == 130878180532794 and (v108 and v107) then
 			[""]="e2e4",
 			["e2e4 c7c6"]="d2d4",
 			["e2e4 c7c6 d2d4 d7d5"]="b1c3",
-			["e2e4 c7c6 d2d4 d7d5 b1c3 d5e4"]="f1c4",
-			["e2e4 c7c6 d2d4 d7d5 b1c3 d5e4 f1c4 g8f6"]="e1g1",
+			["e2e4 c7c6 d2d4 d7d5 b1c3 d5e4"]="c3e4",
+			["e2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6"]="e4g5",
+			["e2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 h7h6"]="g5f7",
+			["e2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 g8f6 e4g5 h7h6 g5f7 e8f7"]="g1f3",
 		},
 	}
 	local v_u_278 = Color3.fromRGB(159,219,102)
@@ -1293,7 +1309,7 @@ if game.PlaceId == 130878180532794 and (v108 and v107) then
 		end
 		local res=v_u_267(p_u_406,nil,{
 			["position"]=pos,["lines"]=v_u_271.EngineAlerts and 3 or 1,
-			["seconds"]=v_u_119(v_u_271.ThinkTime,2),["depth"]=v_u_271.Depth,
+			["localOnly"]=true,["seconds"]=v_u_118(1,v_u_119(v_u_271.ThinkTime,2)),["depth"]=v_u_271.Depth,
 			["cancelled"]=cancelled,["progress"]=progress
 		})
 		if res and not cancelled() then progress(res); v_u_277.OpponentFen=p_u_406 end
@@ -1335,6 +1351,7 @@ if game.PlaceId == 130878180532794 and (v108 and v107) then
 			res=v_u_267(p_u_424,nil,{
 				["position"]=v_u_370(p_u_423,p_u_424),["seconds"]=think,
 				["depth"]=v_u_271.Depth,["strength"]=v_u_271.Strength,["lines"]=v_u_271.Lines,
+				["clock"]=v_u_361(p_u_423),
 				["cancelled"]=cancelled,
 				["progress"]=function(p)
 					if cancelled() then return end
@@ -1497,8 +1514,7 @@ if game.PlaceId == 130878180532794 and (v108 and v107) then
 			["value"]=v_u_271.Preset,["callback"]=v_u_468
 		})
 		v498(v492,"Auto play","AutoPlay")
-		v498(v492,"Board hints","Hints")
-		v509Ex(v492,"Stockfish depth","RemoteDepth",6,15,1)
+		v498(v492,"Board hints","Hints")		v509Ex(v492,"Stockfish depth","RemoteDepth",6,15,1)
 		v509Ex(v492,"Local engine depth","Depth",   1,  32, 1,  "",  true)
 		v509Ex(v492,"Strength",   "Strength",25, 100,1,  "%", true)
 		v509Ex(v493,"Think time", "ThinkTime",0.1,45,0.1,"s", true)
