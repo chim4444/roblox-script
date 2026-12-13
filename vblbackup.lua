@@ -484,16 +484,27 @@ local function setupShiftlock(char)
 end
 
 -- ===================== DIRECTION ESP =====================
+local TILT_STYLES = {"rintaro", "kijo"} -- rintaro = sanju
+
+local function usesTilt(player)
+	local s = string.lower(tostring(player:GetAttribute("Gameplay_Style") or ""))
+	for _, name in ipairs(TILT_STYLES) do
+		if s:find(name, 1, true) then return true end -- also catches Kijo2 etc.
+	end
+	return false
+end
+
 local function getTiltAmount(root, hum)
-	if not root or not hum then return 0 end
-	local moveDir = hum.MoveDirection
-	if moveDir.Magnitude < 0.1 then return 0 end
+	if not root then return 0 end
+	local vel = root.AssemblyLinearVelocity
+	local flatVel = Vector3.new(vel.X, 0, vel.Z)
+	if flatVel.Magnitude < 2 then return 0 end -- standing / jitter
 	local look = root.CFrame.LookVector
-	local flatLook = Vector3.new(look.X,0,look.Z)
+	local flatLook = Vector3.new(look.X, 0, look.Z)
 	if flatLook.Magnitude < 0.1 then return 0 end
 	flatLook = flatLook.Unit
-	local right = Vector3.new(flatLook.Z,0,-flatLook.X)
-	return math.clamp(moveDir:Dot(right)*1.6, -1, 1)
+	local right = Vector3.new(flatLook.Z, 0, -flatLook.X)
+	return math.clamp(flatVel.Unit:Dot(right) * 1.6, -1, 1)
 end
 
 local function clearESP()
@@ -543,7 +554,7 @@ RunService.RenderStepped:Connect(function()
 				local state = hum:GetState()
 				local inAir = state==Enum.HumanoidStateType.Jumping or state==Enum.HumanoidStateType.Freefall
 				local tilt = getTiltAmount(root, hum)
-				if inAir and math.abs(tilt) > 0.22 then
+				if usesTilt(player) and inAir and math.abs(tilt) > 0.22 then
 					local angle = math.rad(-tilt*13)
 					local cos,sin = math.cos(angle),math.sin(angle)
 					dir = Vector3.new(dir.X*cos-dir.Z*sin, 0, dir.X*sin+dir.Z*cos).Unit
