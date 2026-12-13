@@ -9,6 +9,9 @@ end
 
 print("=== JOSSEPOPSIER ===")
 
+local G = getgenv and getgenv() or _G
+if G.JOSS_UNLOAD then pcall(G.JOSS_UNLOAD) end
+
 local Players = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
 local RunService = game:GetService("RunService")
@@ -206,9 +209,8 @@ end
 -- ---- score effect changer ----
 local effectEnabled   = false
 local effectSkin      = "SupernovaScoreEffect"
-local effectTriggered = false
-local effectShowing   = false
 local effectConns     = {}
+local effectGame      = {} -- [game handler] = its disabled connection
 
 local function getEffectList()
 	local list, seen = {}, {}
@@ -239,53 +241,60 @@ local function getEffectList()
 	table.sort(list); return list
 end
 
-local function fireHitEffect(pos)
-	if not firesignal or effectShowing or not effectTriggered then return end
-	effectShowing = true
-	local ok, HitGround = pcall(function()
-		return ReplicatedStorage.Packages._Index["sleitnick_knit@1.7.0"].knit
-			.Services.BallService.RE.HitGround
-	end)
-	if not ok or not HitGround then effectShowing=false; return end
-	local skinName = effectSkin; local useStrong = true
-	if skinName == "GroundHit1" then skinName=nil; useStrong=false
-	elseif skinName == "GroundHit2" then skinName=nil; useStrong=true end
-	local char = Workspace:FindFirstChild(LP.Name)
-	firesignal(HitGround.OnClientEvent, pos, useStrong, false, 5, skinName, char, Vector3.new(0,1,0))
-	task.wait(0.5); effectShowing=false; effectTriggered=false
+local function teardownEffectHook()
+	for _, c in ipairs(effectConns) do c:Disconnect() end
+	table.clear(effectConns)
+	for _, c in pairs(effectGame) do pcall(function() c:Enable() end) end
+	table.clear(effectGame)
 end
 
 local function setupEffectHook()
-	for _, c in ipairs(effectConns) do c:Disconnect() end; effectConns = {}
+	teardownEffectHook()
+	if not getconnections then warn("[JOSSEPOPSIER] executor has no getconnections") return end
 	local ok, HitGround = pcall(function()
 		return ReplicatedStorage.Packages._Index["sleitnick_knit@1.7.0"].knit
 			.Services.BallService.RE.HitGround
 	end)
-	if ok and HitGround then
-		effectConns[#effectConns+1] = HitGround.OnClientEvent:Connect(function(...)
-			local args = {...}
-			for _, v in pairs(args) do
-				if tostring(v) == LP.Name then effectTriggered=true; break end
-			end
-		end)
-	end
-	effectConns[#effectConns+1] = Workspace.ChildAdded:Connect(function(child)
-		if child.Name == "HitIndicator" and child:IsA("BasePart")
-			and child.Color == Color3.fromRGB(0,255,0) and effectEnabled then
-			fireHitEffect(child.Position)
-		end
-	end)
-	effectConns[#effectConns+1] = Workspace.DescendantAdded:Connect(function(d)
-		if d.Name == "HitIndicator" and d:IsA("BasePart")
-			and d.Color == Color3.fromRGB(0,255,0) and effectEnabled then
-			fireHitEffect(d.Position)
-		end
-	end)
-end
+	if not ok or not HitGround then return end
 
-local function teardownEffectHook()
-	for _, c in ipairs(effectConns) do c:Disconnect() end; effectConns = {}
-	effectTriggered=false; effectShowing=false
+	-- args: pos, strong, ?, ?, skinName, scorer, normal
+	local function forward(...)
+		local args = table.pack(...)
+		for i = 1, args.n do
+			if tostring(args[i]) == LP.Name then
+				if effectSkin == "GroundHit1" then args[2], args[5] = false, nil
+				elseif effectSkin == "GroundHit2" then args[2], args[5] = true, nil
+				else args[5] = effectSkin end
+				args.n = math.max(args.n, 5)
+				break
+			end
+		end
+		for fn in pairs(effectGame) do
+			task.spawn(function(...)
+				if setthreadidentity then setthreadidentity(2) end
+				fn(...)
+			end, table.unpack(args, 1, args.n))
+		end
+	end
+
+	local function sweep()
+		local live = {}
+		for _, c in ipairs(getconnections(HitGround.OnClientEvent)) do
+			local fn = c.Function
+			if type(fn) == "function" and fn ~= forward and (effectGame[fn] or c.Enabled ~= false) then
+				live[fn] = c
+				pcall(function() c:Disable() end)
+			end
+		end
+		effectGame = live
+	end
+
+	sweep()
+	effectConns[#effectConns+1] = HitGround.OnClientEvent:Connect(forward)
+	local last = os.clock()
+	effectConns[#effectConns+1] = RunService.Heartbeat:Connect(function()
+		if os.clock() - last > 1 then last = os.clock(); sweep() end
+	end)
 end
 
 -- ---- jersey changer ----
@@ -680,14 +689,45 @@ if Window._gui then
 	Window._gui.Parent = PG
 end
 
+-- remembers every toggle / slider / dropdown between executions
+local HttpService = game:GetService("HttpService")
+local STATE_FILE = "JOSSEPOPSIER_state.json"
+local saved, unloading = {}, false
+pcall(function() saved = HttpService:JSONDecode(readfile(STATE_FILE)) end)
+if type(saved) ~= "table" then saved = {} end
+
+local restoreValues, restoreToggles = {}, {}
+
+local function remember(key, v)
+	if unloading then return end
+	saved[key] = v
+	pcall(function() writefile(STATE_FILE, HttpService:JSONEncode(saved)) end)
+end
+
+local function keep(section, kind, cfg)
+	local key, cb = cfg.name, cfg.callback
+	if saved[key] ~= nil then
+		cfg.value = saved[key]
+		local list = kind == "Toggle" and restoreToggles or restoreValues
+		list[#list+1] = function() cb(saved[key]) end
+	end
+	cfg.callback = function(v) remember(key, v); cb(v) end
+	return section["Create" .. kind](section, cfg)
+end
+
 -- slider + typed number box, kept in sync both ways.
 -- typing a number goes through slider:Set, so it snaps to the step and clamps to the range.
 local function CreateTypedSlider(section, cfg, apply)
 	local input
+	if saved[cfg.name] ~= nil then
+		cfg.value = saved[cfg.name]
+		restoreValues[#restoreValues+1] = function() apply(cfg.value) end
+	end
 	local slider = section:CreateSlider({
 		name = cfg.name, range = cfg.range, value = cfg.value,
 		increment = cfg.increment, suffix = cfg.suffix or "",
 		callback = function(v)
+			remember(cfg.name, v)
 			apply(v)
 			if input then input:Set(tostring(v), true) end
 		end
@@ -707,7 +747,7 @@ end
 local MainTab = Window:CreateTab({ name = "Main" })
 
 local HitboxSection = MainTab:CreateSection({ name = "Hitbox", side = "left" })
-HitboxSection:CreateToggle({
+keep(HitboxSection, "Toggle", {
 	name = "Hitbox Extender", value = hitboxEnabled,
 	callback = function(v) toggleHitbox(v) end
 })
@@ -719,18 +759,18 @@ CreateTypedSlider(HitboxSection, {
 end)
 
 local SpikeSection = MainTab:CreateSection({ name = "Spike / Serve", side = "right" })
-SpikeSection:CreateToggle({
+keep(SpikeSection, "Toggle", {
 	name = "Max Serve", value = maxServeEnabled,
 	callback = function(v) setMaxServe(v) end
 })
-SpikeSection:CreateToggle({
+keep(SpikeSection, "Toggle", {
 	name = "TSH Spike Boost (adds)", value = maxSpikeEnabled,
 	callback = function(v) setMaxSpike(v) end
 })
 CreateTypedSlider(SpikeSection, {
 	name = "Spike Boost", range = {0,100}, value = maxSpikeBonus, increment = 1, suffix = "%",
 }, function(v) maxSpikeBonus = v end)
-SpikeSection:CreateToggle({
+keep(SpikeSection, "Toggle", {
 	name = "Silent Spike Button", value = silentSpikeEnabled,
 	callback = function(v)
 		silentSpikeEnabled = v
@@ -742,14 +782,14 @@ SpikeSection:CreateToggle({
 local CharTab = Window:CreateTab({ name = "Character" })
 
 local MoveSection = CharTab:CreateSection({ name = "Movement", side = "left" })
-MoveSection:CreateToggle({
+keep(MoveSection, "Toggle", {
 	name = "Auto Shiftlock", value = shiftlockEnabled,
 	callback = function(v)
 		shiftlockEnabled = v
 		if v and LP.Character then setupShiftlock(LP.Character) end
 	end
 })
-MoveSection:CreateToggle({
+keep(MoveSection, "Toggle", {
 	name = "Desync", value = asyncDesyncEnabled,
 	callback = function(v)
 		asyncDesyncEnabled = v
@@ -769,11 +809,11 @@ WarnSection:CreateLabel("and raise ban risk")
 local VisTab = Window:CreateTab({ name = "Visuals" })
 
 local EspSection = VisTab:CreateSection({ name = "ESP", side = "left" })
-EspSection:CreateToggle({
+keep(EspSection, "Toggle", {
 	name = "Hitbox ESP", value = hitboxVisible,
 	callback = function(v) hitboxVisible=v; updateHitboxes(hitboxSize) end
 })
-EspSection:CreateToggle({
+keep(EspSection, "Toggle", {
 	name = "Direction ESP", value = espEnabled,
 	callback = function(v) espEnabled=v; if not v then clearESP() end end
 })
@@ -783,7 +823,7 @@ local BallSection = VisTab:CreateSection({ name = "Ball Changer", side = "left" 
 
 local ballList = getBallList()
 
-BallSection:CreateToggle({
+keep(BallSection, "Toggle", {
 	name = "Ball Changer", value = false,
 	callback = function(v)
 		ballEnabled = v
@@ -791,7 +831,7 @@ BallSection:CreateToggle({
 	end
 })
 
-local ballDropdown = BallSection:CreateDropdown({
+local ballDropdown = keep(BallSection, "Dropdown", {
 	name    = "Ball Skin",
 	options = ballList,
 	value   = ballList[1] or "ClassicBall",
@@ -816,7 +856,7 @@ local JerseySection = VisTab:CreateSection({ name = "Jersey Changer", side = "le
 
 local jerseyList = getJerseyList()
 
-JerseySection:CreateToggle({
+keep(JerseySection, "Toggle", {
 	name = "Jersey Changer", value = false,
 	callback = function(v)
 		jerseyEnabled = v
@@ -824,7 +864,7 @@ JerseySection:CreateToggle({
 	end
 })
 
-local jerseyDropdown = JerseySection:CreateDropdown({
+local jerseyDropdown = keep(JerseySection, "Dropdown", {
 	name    = "Jersey",
 	options = jerseyList,
 	value   = table.find(jerseyList, jerseySkin) and jerseySkin or jerseyList[1],
@@ -836,7 +876,7 @@ local jerseyDropdown = JerseySection:CreateDropdown({
 	end
 })
 
-JerseySection:CreateDropdown({
+keep(JerseySection, "Dropdown", {
 	name    = "Jersey Color",
 	options = {"Black Team", "Orange Team", "Purple Team", "Red Team", "White Team"},
 	value   = jerseyColor,
@@ -860,7 +900,7 @@ local CardSection = VisTab:CreateSection({ name = "Player Card", side = "right" 
 
 local cardList = getCardList()
 
-CardSection:CreateToggle({
+keep(CardSection, "Toggle", {
 	name = "Card Changer", value = false,
 	callback = function(v)
 		cardEnabled = v
@@ -868,7 +908,7 @@ CardSection:CreateToggle({
 	end
 })
 
-local cardDropdown = CardSection:CreateDropdown({
+local cardDropdown = keep(CardSection, "Dropdown", {
 	name    = "Card Skin",
 	options = cardList,
 	value   = cardList[1] or "UltimateChampionPlayerCard",
@@ -895,7 +935,7 @@ local EffectSection = VisTab:CreateSection({ name = "Score Effect", side = "righ
 
 local effectList = getEffectList()
 
-EffectSection:CreateToggle({
+keep(EffectSection, "Toggle", {
 	name = "Effect Changer", value = false,
 	callback = function(v)
 		effectEnabled = v
@@ -903,7 +943,7 @@ EffectSection:CreateToggle({
 	end
 })
 
-local effectDropdown = EffectSection:CreateDropdown({
+local effectDropdown = keep(EffectSection, "Dropdown", {
 	name    = "Score Effect",
 	options = effectList,
 	value   = effectList[1] or "SupernovaScoreEffect",
@@ -921,24 +961,32 @@ EffectSection:CreateButton({
 })
 
 -- ===== INFO / UNLOAD =====
+local function unload()
+	unloading = true
+	maxServeEnabled, maxSpikeEnabled = false, false
+	shiftlockEnabled, asyncDesyncEnabled = false, false
+	espEnabled, ballEnabled, cardEnabled, effectEnabled, jerseyEnabled = false, false, false, false, false
+	if Window.Unload then pcall(Window.Unload, Window) end
+	destroySilentSpikeButton()
+	clearESP()
+	toggleHitbox(false)
+	teardownCardHook()
+	teardownEffectHook()
+	teardownJersey()
+	refreshAllBalls()
+	if facingConn then facingConn:Disconnect() end
+	if desyncConn then desyncConn:Disconnect() end
+end
+G.JOSS_UNLOAD = unload
+
 local InfoSection = VisTab:CreateSection({ name = "Info", side = "left" })
 InfoSection:CreateLabel("Menu key: Right Shift")
 InfoSection:CreateLabel("Drag silent spike button")
-InfoSection:CreateButton({
-	name = "Unload",
-	callback = function()
-		if Window.Unload then pcall(Window.Unload, Window) end
-		if silentSpikeGui then silentSpikeGui:Destroy() end
-		clearESP()
-		teardownCardHook()
-		teardownEffectHook()
-		ballEnabled = false; refreshAllBalls()
-		jerseyEnabled = false; teardownJersey()
-		if hitboxConn then hitboxConn:Disconnect() end
-		if facingConn then facingConn:Disconnect() end
-		if desyncConn then desyncConn:Disconnect() end
-	end
-})
+InfoSection:CreateButton({ name = "Unload", callback = unload })
+
+-- re-apply saved settings: values first, so toggles start with the right skins
+for _, f in ipairs(restoreValues) do task.spawn(f) end
+for _, f in ipairs(restoreToggles) do task.spawn(f) end
 
 -- Character added
 LP.CharacterAdded:Connect(function(char)
