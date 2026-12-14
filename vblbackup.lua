@@ -295,34 +295,45 @@ local function setupEffectHook()
 end
 
 -- ---- anti effect physics ----
--- logged: Supernova/BlackHole add AlignPosition, BlackHole then sets PlatformStand and flings,
--- TimeStopper adds BasicSlowdown + LinearVelocity and tweens WalkSpeed down,
--- PlayerBubble lifts you with BubbleRiseLinearVelocity
+-- effects that moved, slowed or ragdolled the character in the 198-effect log
+local AFFECTS = {}
+for name in ([[BallPortal BananaSlip BlackHole BlueHeart ChocolateBeam EasterBeam EverybodyDance
+	FallingAcorn Fountain GiantTongue GoldCoinPop GreenEnergy KrakenPull Laughing MadBull
+	PlayerBubble Plushie PotExplosion SixSeven2 Supernova TimeStopper TimeStopperEaster
+	Trampoline WatermelonSmash]]):gmatch("%S+") do
+	AFFECTS[name .. "ScoreEffect"] = true
+end
+
+local LOCK_TIME  = 6
+local TRIP_STATES = {
+	Enum.HumanoidStateType.FallingDown,
+	Enum.HumanoidStateType.Ragdoll,
+	Enum.HumanoidStateType.PlatformStanding,
+}
 local antiPhysicsEnabled = false
 local antiPhysicsConns   = {}
-local antiPhysicsOff     = {} -- movers we disabled
-local lastHitGround, slowAt, keepSpeed, flingUntil = 0, 0, 0, 0
+local antiPhysicsOff     = {} -- movers / welds we disabled
+local antiHum            = nil
+local lockUntil          = 0
+
+local function setTripStates(on)
+	if not antiHum then return end
+	for _, state in ipairs(TRIP_STATES) do antiHum:SetStateEnabled(state, on) end
+end
 
 local function teardownAntiPhysics()
 	for _, c in ipairs(antiPhysicsConns) do c:Disconnect() end
 	table.clear(antiPhysicsConns)
-	for mover in pairs(antiPhysicsOff) do
-		if mover.Parent then mover.Enabled = true end
+	for obj in pairs(antiPhysicsOff) do
+		if obj.Parent then obj.Enabled = true end
 	end
 	table.clear(antiPhysicsOff)
-	flingUntil, slowAt = 0, 0
+	setTripStates(true)
+	antiHum, lockUntil = nil, 0
 end
 
 local function watchAnti(signal, fn)
 	antiPhysicsConns[#antiPhysicsConns+1] = signal:Connect(fn)
-end
-
-local function disableMover(mover)
-	antiPhysicsOff[mover] = true
-	mover.Enabled = false
-	watchAnti(mover:GetPropertyChangedSignal("Enabled"), function()
-		if mover.Enabled then mover.Enabled = false end
-	end)
 end
 
 local function setupAntiPhysics(char)
@@ -335,45 +346,94 @@ local function setupAntiPhysics(char)
 			.Services.BallService.RE.HitGround
 	end)
 	if not hum or not root or not ok or not HitGround then return end
+	antiHum = hum
 
-	-- only act around a score, so abilities and dives stay untouched
-	local function scoring() return os.clock() - lastHitGround < 8 end
+	local safeCF, normalSpeed, tripping = root.CFrame, hum.WalkSpeed, false
+	local function locked() return os.clock() < lockUntil end
+	local jumpUntil, flingUntil, slowAt = 0, 0, 0
 
-	watchAnti(HitGround.OnClientEvent, function() lastHitGround = os.clock() end)
-
-	watchAnti(char.DescendantAdded, function(d)
-		if d.Name == "BasicSlowdown" then
-			slowAt, keepSpeed = os.clock(), hum.WalkSpeed
-		elseif d:IsA("AlignPosition") or d:IsA("LinearVelocity") then
-			task.defer(function() -- lets the HitGround listener run first
-				if not antiPhysicsEnabled or not scoring() then return end
-				if d:IsA("AlignPosition") or d.Name == "BubbleRiseLinearVelocity" -- PlayerBubble lift
-					or os.clock() - slowAt < 1 then
-					disableMover(d)
-				end
-			end)
-		end
+	-- your own jumps go through the Jumping state, effect lifts don't
+	watchAnti(hum.StateChanged, function(_, new)
+		if new == Enum.HumanoidStateType.Jumping then jumpUntil = os.clock() + 1.2 end
 	end)
-
-	watchAnti(hum:GetPropertyChangedSignal("WalkSpeed"), function()
-		if os.clock() - slowAt < 4 and scoring() and hum.WalkSpeed < keepSpeed then
-			hum.WalkSpeed = keepSpeed
-		end
-	end)
-
 	watchAnti(hum:GetPropertyChangedSignal("PlatformStand"), function()
-		if hum.PlatformStand and scoring() then
-			flingUntil = os.clock() + 1
+		if hum.PlatformStand and locked() then
+			flingUntil = os.clock() + 0.5
 			hum.PlatformStand = false
 		end
 	end)
 
-	watchAnti(RunService.Heartbeat, function()
-		if os.clock() >= flingUntil then return end
+	watchAnti(HitGround.OnClientEvent, function(_, _, out, _, name, hitter)
+		if out then return end
+		-- the effect changer swaps the name for the game, not for us
+		if effectEnabled and typeof(hitter) == "Instance" and hitter.Name == LP.Name then
+			name = effectSkin
+		end
+		if AFFECTS[name] then
+			lockUntil = os.clock() + LOCK_TIME
+			setTripStates(false)
+			tripping = true
+		end
+	end)
+
+	watchAnti(char.DescendantAdded, function(d)
+		if d.Name == "BasicSlowdown" then slowAt = os.clock() end
+		task.defer(function() -- lets the HitGround listener run first
+			if not locked() then return end
+			-- only the movers effects add: your dive's own stay alone
+			if d:IsA("AlignPosition") or d.Name == "BubbleRiseLinearVelocity"
+				or (d:IsA("LinearVelocity") and os.clock() - slowAt < 1)
+				or (d:IsA("Weld") and d.Parent == root) then
+				antiPhysicsOff[d] = true
+				d.Enabled = false
+			end
+		end)
+	end)
+
+	-- effect props can't shove or trigger on you
+	watchAnti(Workspace.DescendantAdded, function(d)
+		if not d:IsA("BasePart") then return end
+		task.defer(function()
+			local effects = Workspace:FindFirstChild("Effects")
+			if locked() and effects and d:IsDescendantOf(effects) then
+				d.CanCollide, d.CanTouch = false, false
+			end
+		end)
+	end)
+
+	-- forced dances are Animations parented straight to the Humanoid
+	local animator = hum:FindFirstChildOfClass("Animator")
+	if animator then
+		watchAnti(animator.AnimationPlayed, function(track)
+			task.defer(function()
+				if locked() and track.Animation and track.Animation.Parent == hum then track:Stop(0) end
+			end)
+		end)
+	end
+
+	watchAnti(RunService.Heartbeat, function(dt)
+		if not locked() then
+			if tripping then setTripStates(true); tripping = false end
+			safeCF, normalSpeed = root.CFrame, hum.WalkSpeed
+			return
+		end
 		hum.PlatformStand = false
-		local walk = hum.MoveDirection * hum.WalkSpeed
-		root.AssemblyLinearVelocity = Vector3.new(walk.X, root.AssemblyLinearVelocity.Y, walk.Z)
-		root.AssemblyAngularVelocity = Vector3.zero
+		hum.AutoRotate = true
+		if hum.WalkSpeed < normalSpeed then hum.WalkSpeed = normalSpeed end
+
+		-- undo effect teleports only: too far for one frame, too near to be the game resetting you
+		local moved = (root.Position - safeCF.Position).Magnitude
+		if moved > math.max(4, 150 * dt) and moved < 25 then root.CFrame = safeCF end
+		safeCF = root.CFrame
+
+		local vel = root.AssemblyLinearVelocity
+		if os.clock() < flingUntil then
+			local walk = hum.MoveDirection * hum.WalkSpeed
+			vel = Vector3.new(walk.X, vel.Y, walk.Z)
+			root.AssemblyAngularVelocity = Vector3.zero
+		end
+		if vel.Y > 1 and os.clock() > jumpUntil then vel = Vector3.new(vel.X, 0, vel.Z) end
+		if vel ~= root.AssemblyLinearVelocity then root.AssemblyLinearVelocity = vel end
 	end)
 end
 
