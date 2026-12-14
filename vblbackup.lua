@@ -294,6 +294,89 @@ local function setupEffectHook()
 	end)
 end
 
+-- ---- anti effect physics ----
+-- logged: Supernova/BlackHole add AlignPosition, BlackHole then sets PlatformStand and flings,
+-- TimeStopper adds BasicSlowdown + LinearVelocity and tweens WalkSpeed down,
+-- PlayerBubble lifts you with BubbleRiseLinearVelocity
+local antiPhysicsEnabled = false
+local antiPhysicsConns   = {}
+local antiPhysicsOff     = {} -- movers we disabled
+local lastHitGround, slowAt, keepSpeed, flingUntil = 0, 0, 0, 0
+
+local function teardownAntiPhysics()
+	for _, c in ipairs(antiPhysicsConns) do c:Disconnect() end
+	table.clear(antiPhysicsConns)
+	for mover in pairs(antiPhysicsOff) do
+		if mover.Parent then mover.Enabled = true end
+	end
+	table.clear(antiPhysicsOff)
+	flingUntil, slowAt = 0, 0
+end
+
+local function watchAnti(signal, fn)
+	antiPhysicsConns[#antiPhysicsConns+1] = signal:Connect(fn)
+end
+
+local function disableMover(mover)
+	antiPhysicsOff[mover] = true
+	mover.Enabled = false
+	watchAnti(mover:GetPropertyChangedSignal("Enabled"), function()
+		if mover.Enabled then mover.Enabled = false end
+	end)
+end
+
+local function setupAntiPhysics(char)
+	teardownAntiPhysics()
+	if not antiPhysicsEnabled or not char then return end
+	local hum = char:WaitForChild("Humanoid", 3)
+	local root = char:WaitForChild("HumanoidRootPart", 3)
+	local ok, HitGround = pcall(function()
+		return ReplicatedStorage.Packages._Index["sleitnick_knit@1.7.0"].knit
+			.Services.BallService.RE.HitGround
+	end)
+	if not hum or not root or not ok or not HitGround then return end
+
+	-- only act around a score, so abilities and dives stay untouched
+	local function scoring() return os.clock() - lastHitGround < 8 end
+
+	watchAnti(HitGround.OnClientEvent, function() lastHitGround = os.clock() end)
+
+	watchAnti(char.DescendantAdded, function(d)
+		if d.Name == "BasicSlowdown" then
+			slowAt, keepSpeed = os.clock(), hum.WalkSpeed
+		elseif d:IsA("AlignPosition") or d:IsA("LinearVelocity") then
+			task.defer(function() -- lets the HitGround listener run first
+				if not antiPhysicsEnabled or not scoring() then return end
+				if d:IsA("AlignPosition") or d.Name == "BubbleRiseLinearVelocity" -- PlayerBubble lift
+					or os.clock() - slowAt < 1 then
+					disableMover(d)
+				end
+			end)
+		end
+	end)
+
+	watchAnti(hum:GetPropertyChangedSignal("WalkSpeed"), function()
+		if os.clock() - slowAt < 4 and scoring() and hum.WalkSpeed < keepSpeed then
+			hum.WalkSpeed = keepSpeed
+		end
+	end)
+
+	watchAnti(hum:GetPropertyChangedSignal("PlatformStand"), function()
+		if hum.PlatformStand and scoring() then
+			flingUntil = os.clock() + 1
+			hum.PlatformStand = false
+		end
+	end)
+
+	watchAnti(RunService.Heartbeat, function()
+		if os.clock() >= flingUntil then return end
+		hum.PlatformStand = false
+		local walk = hum.MoveDirection * hum.WalkSpeed
+		root.AssemblyLinearVelocity = Vector3.new(walk.X, root.AssemblyLinearVelocity.Y, walk.Z)
+		root.AssemblyAngularVelocity = Vector3.zero
+	end)
+end
+
 -- ---- jersey changer ----
 local jerseyEnabled   = false
 local jerseySkin      = "ClassicJersey"
@@ -949,6 +1032,14 @@ local effectDropdown = keep(EffectSection, "Dropdown", {
 	end
 })
 
+keep(EffectSection, "Toggle", {
+	name = "Anti Effect Physics", value = antiPhysicsEnabled,
+	callback = function(v)
+		antiPhysicsEnabled = v
+		setupAntiPhysics(LP.Character)
+	end
+})
+
 EffectSection:CreateButton({
 	name = "Refresh Effect List",
 	callback = function()
@@ -969,6 +1060,8 @@ local function unload()
 	toggleHitbox(false)
 	teardownCardHook()
 	teardownEffectHook()
+	antiPhysicsEnabled = false
+	teardownAntiPhysics()
 	teardownJersey()
 	refreshAllBalls()
 	if facingConn then facingConn:Disconnect() end
@@ -990,6 +1083,7 @@ LP.CharacterAdded:Connect(function(char)
 	task.wait(0.35)
 	if shiftlockEnabled then setupShiftlock(char) end
 	if asyncDesyncEnabled then setupDesync(char) end
+	if antiPhysicsEnabled then setupAntiPhysics(char) end
 	if jerseyEnabled then setupJersey(char) end
 	if cardEnabled then
 		task.wait(1); teardownCardHook(); setupCardHook()
