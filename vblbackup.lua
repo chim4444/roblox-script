@@ -39,6 +39,13 @@ local maxSpikeBonus   = 25
 local MAX_CHARGE      = 1      -- ceiling for the combined charge (1 = 100%)
 local maxHook         = nil
 
+local aimSetEnabled = false
+local aimSetTarget  = "Nearest" -- "Nearest", "Farthest", "Random" or a teammate's username
+local aimSetIgnoreUntil = 0 -- list refreshes must not overwrite your pick
+local aimSetConns   = {}
+local aimSetDir     = nil -- worked out every frame OUTSIDE the hook
+local aimSetBeat    = nil
+
 local shiftlockEnabled    = false
 local asyncDesyncEnabled  = false
 local desyncDuration      = 0.15
@@ -639,7 +646,73 @@ local function toggleHitbox(state)
 	end
 end
 
--- ===================== MAX SERVE / SPIKE =====================
+-- ===================== AIM SET =====================
+local function aimSetCandidates()
+	local list, team = {}, LP.Team
+	if not team then return list end
+	for _, p in ipairs(Players:GetPlayers()) do
+		if p ~= LP and p.Team == team then
+			local c = p.Character
+			local hrp = c and c:FindFirstChild("HumanoidRootPart")
+			local hum = c and c:FindFirstChildOfClass("Humanoid")
+			if hrp and hum and hum.Health > 0 then list[#list+1] = {player = p, root = hrp} end
+		end
+	end
+	return list
+end
+
+local function aimSetOptions()
+	local names, team = {}, LP.Team
+	if team then
+		for _, p in ipairs(Players:GetPlayers()) do
+			if p ~= LP and p.Team == team then names[#names+1] = p.Name end
+		end
+	end
+	table.sort(names)
+	local out = {"Nearest", "Farthest", "Random"}
+	for _, n in ipairs(names) do out[#out+1] = n end
+	return out
+end
+
+-- flat direction from you to the chosen teammate, nil when there is nobody to aim at
+local function aimSetDirection()
+	local char = LP.Character
+	local me = char and char:FindFirstChild("HumanoidRootPart")
+	if not me then return nil end
+	local list, pick = aimSetCandidates(), nil
+	if aimSetTarget == "Random" then
+		if #list > 0 then pick = list[math.random(#list)] end
+	elseif aimSetTarget == "Nearest" then
+		local best = math.huge
+		for _, c in ipairs(list) do
+			local d = (c.root.Position - me.Position).Magnitude
+			if d < best then best, pick = d, c end
+		end
+	elseif aimSetTarget == "Farthest" then
+		local best = -1
+		for _, c in ipairs(list) do
+			local d = (c.root.Position - me.Position).Magnitude
+			if d > best then best, pick = d, c end
+		end
+	else
+		for _, c in ipairs(list) do
+			if c.player.Name == aimSetTarget then pick = c; break end
+		end
+	end
+	if not pick then return nil end
+	local d = pick.root.Position - me.Position
+	local flat = Vector3.new(d.X, 0, d.Z)
+	if flat.Magnitude < 0.01 then return nil end
+	return flat.Unit
+end
+
+-- the game may send Luau `vector`s; hand back the same type it gave us
+local function likeVec(sample, x, y, z)
+	if typeof(sample) == "vector" and vector and vector.create then return vector.create(x, y, z) end
+	return Vector3.new(x, y, z)
+end
+
+-- ===================== MAX SERVE / SPIKE / AIM SET (one shared namecall hook) =====================
 local function setupMaxHook()
 	if maxHook then return end
 	maxHook = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
@@ -651,15 +724,23 @@ local function setupMaxHook()
 				if typeof(args[2]) == "number" then args[2] = 999 end
 				return maxHook(self, unpack(args))
 			end
-			if maxSpikeEnabled and name == "Interact" then
-				if typeof(args[1]) == "table" then
-					local data = args[1]
-					if data.Move == "Spike" then
-						-- ADD the boost on top of whatever charge the game sent
-						local add = maxSpikeBonus / 100
-						data.Charge        = math.clamp((tonumber(data.Charge) or 0) + add, 0, MAX_CHARGE)
-						data.SpecialCharge = math.clamp((tonumber(data.SpecialCharge) or 0) + add, 0, MAX_CHARGE)
-					end
+			if name == "Interact" and typeof(args[1]) == "table" then
+				local data = args[1]
+				if maxSpikeEnabled and data.Move == "Spike" then
+					-- ADD the boost on top of whatever charge the game sent
+					local add = maxSpikeBonus / 100
+					data.Charge        = math.clamp((tonumber(data.Charge) or 0) + add, 0, MAX_CHARGE)
+					data.SpecialCharge = math.clamp((tonumber(data.SpecialCharge) or 0) + add, 0, MAX_CHARGE)
+				end
+				-- NOTHING in here may call a Roblox method (:GetPlayers, :FindFirstChild ...): every
+				-- one re-enters this hook and overwrites getnamecallmethod, so the real InvokeServer
+				-- below would run as the wrong method and the set would never leave. aimSetDir is
+				-- prepared on Heartbeat instead.
+				local dir = aimSetDir
+				if aimSetEnabled and dir and data.Move == "JumpSet" then
+					data.LookVector    = likeVec(data.LookVector, dir.X, 0, dir.Z)
+					data.TiltDirection = likeVec(data.TiltDirection, dir.X, 1, dir.Z)
+					data.MoveDirection = likeVec(data.MoveDirection, 0, 0, 0)
 				end
 				return maxHook(self, unpack(args))
 			end
@@ -918,6 +999,50 @@ keep(SpikeSection, "Toggle", {
 	end
 })
 
+local AimSection = MainTab:CreateSection({ name = "Aim Set", side = "left" })
+keep(AimSection, "Toggle", {
+	name = "Aim Set", value = aimSetEnabled,
+	callback = function(v)
+		aimSetEnabled = v
+		if v then
+			setupMaxHook()
+			if not aimSetBeat then
+				aimSetBeat = RunService.Heartbeat:Connect(function() aimSetDir = aimSetDirection() end)
+			end
+		else
+			if aimSetBeat then aimSetBeat:Disconnect(); aimSetBeat = nil end
+			aimSetDir = nil
+		end
+	end
+})
+local aimSetDropdown = keep(AimSection, "Dropdown", {
+	name = "Aim Set Target", options = aimSetOptions(), value = aimSetTarget,
+	callback = function(v)
+		-- a list refresh re-fires this with the first entry; ignore that
+		if v and os.clock() > aimSetIgnoreUntil then aimSetTarget = v end
+	end
+})
+
+local aimSetShown = table.concat(aimSetOptions(), "|")
+local function refreshAimSetList(force)
+	local options = aimSetOptions()
+	local joined = table.concat(options, "|")
+	if joined == aimSetShown and force ~= true then return end -- nothing changed, leave the pick alone
+	aimSetShown = joined
+	aimSetIgnoreUntil = os.clock() + 0.5
+	pcall(function() aimSetDropdown:Refresh(options) end)
+	pcall(function() aimSetDropdown:Set(aimSetTarget, true) end) -- keep the shown pick
+	aimSetIgnoreUntil = os.clock() + 0.5
+end
+AimSection:CreateButton({ name = "Refresh Teammates", callback = function() refreshAimSetList(true) end })
+
+local function watchTeam(p)
+	aimSetConns[#aimSetConns+1] = p:GetPropertyChangedSignal("Team"):Connect(function() task.defer(refreshAimSetList) end)
+end
+for _, p in ipairs(Players:GetPlayers()) do watchTeam(p) end
+aimSetConns[#aimSetConns+1] = Players.PlayerAdded:Connect(function(p) watchTeam(p); task.defer(refreshAimSetList) end)
+aimSetConns[#aimSetConns+1] = Players.PlayerRemoving:Connect(function() task.defer(refreshAimSetList) end)
+
 -- ===== CHARACTER TAB =====
 local CharTab = Window:CreateTab({ name = "Character" })
 
@@ -1111,7 +1236,10 @@ EffectSection:CreateButton({
 -- ===== INFO / UNLOAD =====
 local function unload()
 	unloading = true
-	maxServeEnabled, maxSpikeEnabled = false, false
+	maxServeEnabled, maxSpikeEnabled, aimSetEnabled = false, false, false
+	for _, c in ipairs(aimSetConns) do c:Disconnect() end
+	if aimSetBeat then aimSetBeat:Disconnect(); aimSetBeat = nil end
+	aimSetDir = nil
 	shiftlockEnabled, asyncDesyncEnabled = false, false
 	espEnabled, ballEnabled, cardEnabled, effectEnabled, jerseyEnabled = false, false, false, false, false
 	if Window.Unload then pcall(Window.Unload, Window) end
