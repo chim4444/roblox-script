@@ -54,10 +54,13 @@ local desyncConn          = nil
 
 local espEnabled = false
 local espBeams   = {}
+local espRange   = true  -- thin lines for how far a last-second tilt switch could swing
+local espSelf    = false -- draw the line on yourself to check it against what the game does
 
 local facingUntil = 0
 local faceTime    = 0.05
 local facingConn  = nil
+local shiftStateConn = nil
 
 local silentSpikeEnabled = false
 local silentSpikeGui     = nil
@@ -190,27 +193,82 @@ local function fireCard()
 	})
 end
 
-local function setupCardHook()
-	if cardConn then return end
-	local gui = LP.PlayerGui:FindFirstChild("Interface")
-	local persistent = gui and gui:FindFirstChild("Persistent")
-	if not persistent then return end
-	cardConn = persistent.ChildAdded:Connect(function(child)
-		if child.Name ~= "FlashPlayerCardFrame" then return end
-		task.wait(0.1)
-		if not cardEnabled then return end
-		local uname = child:FindFirstChild("Username", true)
-		if not uname or not uname:IsA("TextLabel") then return end
-		if not string.upper(uname.Text):find(string.upper(LP.Name), 1, true) then return end
-		if cardFiredFor == child then return end
-		cardFiredFor = child; child:Destroy()
-		task.wait(0.1); fireCard()
-	end)
+-- Same trick as the effect changer: mute the game's OnFlashCard handlers and call them ourselves with
+-- your card id swapped, so the game draws YOUR pick instead of patching its UI afterwards.
+local cardGame = {} -- [game handler] = its disabled connection
+local cardBeat = nil
+local CARD_DEBUG = true -- prints one line per card event so a miss is visible in F9
+
+local function isMe(v)
+	return v == LP or v == LP.UserId or (typeof(v) == "string" and v == LP.Name)
 end
 
 local function teardownCardHook()
 	if cardConn then cardConn:Disconnect(); cardConn = nil end
+	if cardBeat then cardBeat:Disconnect(); cardBeat = nil end
+	for _, c in pairs(cardGame) do pcall(function() c:Enable() end) end
+	table.clear(cardGame)
 	cardFiredFor = nil
+end
+
+local function setupCardHook()
+	teardownCardHook()
+	if not getconnections then warn("[JOSSEPOPSIER] card changer needs getconnections") return end
+	local ok, flash = pcall(function()
+		return ReplicatedStorage.Packages._Index["sleitnick_knit@1.7.0"].knit
+			.Services.PlayerCardService.RE.OnFlashCard
+	end)
+	if not ok or not flash then return end
+
+	local function forward(...)
+		local args = table.pack(...)
+		local data = args[1]
+		local mine = type(data) == "table" and isMe(data.Player)
+		if CARD_DEBUG then
+			print("[card]", type(data) == "table" and tostring(data.Player) or typeof(data),
+				type(data) == "table" and tostring(data.PlayerCardItemId) or "", "mine=" .. tostring(mine))
+		end
+		if cardEnabled and mine then
+			local copy = {}
+			for k, v in pairs(data) do copy[k] = v end
+			copy.PlayerCardItemId = cardSkin
+			args[1] = copy
+		end
+		for fn in pairs(cardGame) do
+			task.spawn(function(...)
+				if setthreadidentity then setthreadidentity(2) end
+				fn(...)
+			end, table.unpack(args, 1, args.n))
+		end
+	end
+
+	local function sweep()
+		local live = {}
+		for _, c in ipairs(getconnections(flash.OnClientEvent)) do
+			local fn = c.Function
+			if type(fn) == "function" and fn ~= forward and (cardGame[fn] or c.Enabled ~= false) then
+				live[fn] = c
+				pcall(function() c:Disable() end)
+			end
+		end
+		cardGame = live
+	end
+
+	sweep()
+	cardConn = flash.OnClientEvent:Connect(forward)
+	local last = os.clock()
+	cardBeat = RunService.Heartbeat:Connect(function()
+		if os.clock() - last > 1 then last = os.clock(); sweep() end
+	end)
+end
+
+-- effects that moved, slowed or ragdolled the character in the 198-effect log
+local AFFECTS = {}
+for name in ([[BallPortal BananaSlip BlackHole BlueHeart ChocolateBeam EasterBeam EverybodyDance
+	FallingAcorn Fountain GiantTongue GoldCoinPop GreenEnergy KrakenPull Laughing MadBull
+	PlayerBubble Plushie PotExplosion SixSeven2 Supernova TimeStopper TimeStopperEaster
+	Trampoline WatermelonSmash]]):gmatch("%S+") do
+	AFFECTS[name .. "ScoreEffect"] = true
 end
 
 -- ---- score effect changer ----
@@ -218,6 +276,34 @@ local effectEnabled   = false
 local effectSkin      = "SupernovaScoreEffect"
 local effectConns     = {}
 local effectGame      = {} -- [game handler] = its disabled connection
+
+-- Ultra Fast Mode (the game's own setting, attribute Settings_UltraFastMode) makes the client skip an
+-- effect almost entirely: ~3 objects instead of 60+, and no movers, slow or ragdoll (debug log).
+-- Harmful effects get a short Ultra burst; everything else keeps its visuals.
+local ULTRA_ATTR = "Settings_UltraFastMode"
+local ultraSkipEnabled = false
+local ultraToken, ultraBase = 0, nil
+
+local function restoreUltra()
+	if ultraBase ~= nil then
+		LP:SetAttribute(ULTRA_ATTR, ultraBase)
+		ultraBase = nil
+	end
+end
+
+local function ultraBurst()
+	local flipped = false
+	if ultraBase == nil then
+		local current = LP:GetAttribute(ULTRA_ATTR)
+		if current == true then return end -- you already run Ultra Fast Mode
+		ultraBase, flipped = current or false, true
+	end
+	LP:SetAttribute(ULTRA_ATTR, true)
+	ultraToken += 1
+	local token = ultraToken
+	task.delay(1.2, function() if token == ultraToken then restoreUltra() end end)
+	if flipped then task.wait(0.3) end -- the game reads the setting a moment after the attribute changes
+end
 
 local function getEffectList()
 	local list, seen = {}, {}
@@ -253,6 +339,7 @@ local function teardownEffectHook()
 	table.clear(effectConns)
 	for _, c in pairs(effectGame) do pcall(function() c:Enable() end) end
 	table.clear(effectGame)
+	restoreUltra()
 end
 
 local function setupEffectHook()
@@ -268,11 +355,14 @@ local function setupEffectHook()
 	local function forward(...)
 		local args = table.pack(...)
 		local hitter = args[6]
-		if args[3] == false and typeof(hitter) == "Instance" and hitter.Name == LP.Name then
+		local mine = typeof(hitter) == "Instance" and hitter.Name == LP.Name
+		if effectEnabled and args[3] == false and mine then
 			if effectSkin == "GroundHit1" then args[2], args[5] = false, nil
 			elseif effectSkin == "GroundHit2" then args[2], args[5] = true, nil
 			else args[5] = effectSkin end
 		end
+		-- a harmful effect: skip it with a short Ultra burst (only your Effect Changer pick keeps its visuals)
+		if ultraSkipEnabled and args[3] == false and not (mine and effectEnabled) and AFFECTS[args[5]] then ultraBurst() end
 		for fn in pairs(effectGame) do
 			task.spawn(function(...)
 				if setthreadidentity then setthreadidentity(2) end
@@ -302,15 +392,6 @@ local function setupEffectHook()
 end
 
 -- ---- anti effect physics ----
--- effects that moved, slowed or ragdolled the character in the 198-effect log
-local AFFECTS = {}
-for name in ([[BallPortal BananaSlip BlackHole BlueHeart ChocolateBeam EasterBeam EverybodyDance
-	FallingAcorn Fountain GiantTongue GoldCoinPop GreenEnergy KrakenPull Laughing MadBull
-	PlayerBubble Plushie PotExplosion SixSeven2 Supernova TimeStopper TimeStopperEaster
-	Trampoline WatermelonSmash]]):gmatch("%S+") do
-	AFFECTS[name .. "ScoreEffect"] = true
-end
-
 local LOCK_TIME  = 6
 local TRIP_STATES = {
 	Enum.HumanoidStateType.FallingDown,
@@ -772,117 +853,265 @@ local function setupDesync(char)
 end
 
 -- ===================== SHIFTLOCK =====================
+-- Face the camera ONCE at take-off, then hold that heading until you land: no turning in the air.
 local function setupShiftlock(char)
-	if facingConn then facingConn:Disconnect() end
+	if facingConn then facingConn:Disconnect(); facingConn = nil end
+	if shiftStateConn then shiftStateConn:Disconnect(); shiftStateConn = nil end
 	local hum = char:WaitForChild("Humanoid", 3)
 	local root = char:WaitForChild("HumanoidRootPart", 3)
 	if not hum or not root then return end
+
+	local lockDir = nil   -- flat heading frozen at take-off
+	local froze = false   -- we turned AutoRotate off, so we turn it back on
+
+	local function release()
+		lockDir = nil
+		if froze then hum.AutoRotate = true; froze = false end
+	end
+
 	facingConn = RunService.RenderStepped:Connect(function()
-		if not shiftlockEnabled or not root.Parent then return end
-		if tick() < facingUntil then
+		if not shiftlockEnabled then
+			if lockDir then release() end
+			return
+		end
+		if lockDir and root.Parent then
+			root.CFrame = CFrame.new(root.Position, root.Position + lockDir)
+		end
+	end)
+
+	shiftStateConn = hum.StateChanged:Connect(function(_, new)
+		if new ~= Enum.HumanoidStateType.Jumping and new ~= Enum.HumanoidStateType.Freefall then
+			release() -- landed (or anything grounded): turning is yours again
+			return
+		end
+		if shiftlockEnabled and new == Enum.HumanoidStateType.Jumping then
 			local look = Camera.CFrame.LookVector
-			local flat = Vector3.new(look.X,0,look.Z)
+			local flat = Vector3.new(look.X, 0, look.Z)
 			if flat.Magnitude > 0.05 then
-				root.CFrame = CFrame.new(root.Position, root.Position + flat.Unit)
+				lockDir = flat.Unit
+				if hum.AutoRotate then hum.AutoRotate = false; froze = true end
 			end
 		end
 	end)
-	hum.StateChanged:Connect(function(_, new)
-		if shiftlockEnabled and (new == Enum.HumanoidStateType.Jumping or new == Enum.HumanoidStateType.Freefall) then
-			facingUntil = tick() + faceTime
+end
+
+-- ===================== CHARGE CAMERA FIX =====================
+-- Logged: the finger holding a charge (Kazana) is an UNPROCESSED touch, so Roblox's camera sees two
+-- fingers when you drag with the other hand and turns the drag into a pinch zoom. While charging this
+-- adds the rotation of that second finger itself (sensitivity learned from your normal drags) and
+-- freezes the zoom.
+local camFixEnabled = false
+local camFixConns   = {}
+local camFixPatched = false
+local camPix        = Vector2.zero -- pixels the camera finger moved since the last camera update
+local camScale      = nil          -- radians per pixel, learned from one-finger drags
+local chargeStart   = nil
+local touchBorn     = {}           -- [touch] = when it started
+local savedZoom     = nil
+local CAMFIX_GAP    = 0.15         -- the camera finger starts at least this long after the charge press
+
+local function isCharging()
+	local c = LP.Character
+	return camFixEnabled and c ~= nil and c:GetAttribute("IgnoreWalkAnimations") == true
+end
+
+local function freezeZoom(on)
+	if on then
+		if not savedZoom then
+			savedZoom = {LP.CameraMinZoomDistance, LP.CameraMaxZoomDistance}
+			local d = (Camera.CFrame.Position - Camera.Focus.Position).Magnitude
+			LP.CameraMinZoomDistance, LP.CameraMaxZoomDistance = d, d
+		end
+	elseif savedZoom then
+		LP.CameraMaxZoomDistance = savedZoom[2]
+		LP.CameraMinZoomDistance = savedZoom[1]
+		savedZoom = nil
+	end
+end
+
+local function aliveTouches()
+	local n = 0
+	for _ in pairs(touchBorn) do n += 1 end
+	return n
+end
+
+local function patchCameraInput()
+	if camFixPatched then return true end
+	local ok, CI = pcall(function()
+		return require(LP:WaitForChild("PlayerScripts"):WaitForChild("PlayerModule")
+			:WaitForChild("CameraModule"):WaitForChild("CameraInput"))
+	end)
+	if not ok or type(CI) ~= "table" or type(CI.getRotation) ~= "function" then return false end
+	local orig = CI.getRotation
+	CI.getRotation = function(...)
+		local rot = orig(...)
+		local px = camPix
+		camPix = Vector2.zero
+		if not camFixEnabled or typeof(rot) ~= "Vector2" then return rot end
+		if isCharging() then
+			-- the stock camera gives 0 here; add the second finger's drag ourselves
+			if camScale and rot.Magnitude < 1e-4 and px.Magnitude > 0 then
+				return rot + Vector2.new(px.X * camScale.X, px.Y * camScale.Y)
+			end
+		elseif px.Magnitude > 2 and rot.Magnitude > 1e-4 and aliveTouches() == 1 then
+			-- learn the sign and size of a normal one-finger drag
+			local sx, sy = camScale and camScale.X or 0, camScale and camScale.Y or 0
+			if math.abs(px.X) > 1.5 then sx = sx == 0 and rot.X / px.X or sx + (rot.X / px.X - sx) * 0.2 end
+			if math.abs(px.Y) > 1.5 then sy = sy == 0 and rot.Y / px.Y or sy + (rot.Y / px.Y - sy) * 0.2 end
+			camScale = Vector2.new(sx, sy)
+		end
+		return rot
+	end
+	camFixPatched = true
+	return true
+end
+
+local function stopCamFix()
+	for _, c in ipairs(camFixConns) do c:Disconnect() end
+	table.clear(camFixConns)
+	table.clear(touchBorn)
+	camPix, chargeStart = Vector2.zero, nil
+	freezeZoom(false)
+end
+
+local function watchChargeChar(char)
+	camFixConns[#camFixConns+1] = char:GetAttributeChangedSignal("IgnoreWalkAnimations"):Connect(function()
+		if char:GetAttribute("IgnoreWalkAnimations") == true then
+			chargeStart = os.clock()
+			freezeZoom(true)
+		else
+			chargeStart = nil
+			freezeZoom(false)
 		end
 	end)
 end
 
--- ===================== DIRECTION ESP =====================
-local TILT_STYLES = {"rintaro", "kijo"} -- rintaro = sanju
-
-local function usesTilt(player)
-	local s = string.lower(tostring(player:GetAttribute("Gameplay_Style") or ""))
-	for _, name in ipairs(TILT_STYLES) do
-		if s:find(name, 1, true) then return true end -- also catches Kijo2 etc.
-	end
-	return false
+local function startCamFix()
+	stopCamFix()
+	if not patchCameraInput() then warn("[JOSSEPOPSIER] camera fix: PlayerModule CameraInput not found") return end
+	camFixConns[#camFixConns+1] = UserInputService.TouchStarted:Connect(function(input, processed)
+		if not processed then touchBorn[input] = os.clock() end
+	end)
+	camFixConns[#camFixConns+1] = UserInputService.TouchEnded:Connect(function(input)
+		touchBorn[input] = nil
+	end)
+	camFixConns[#camFixConns+1] = UserInputService.TouchMoved:Connect(function(input, processed)
+		if processed then return end
+		local born = touchBorn[input] or 0
+		if chargeStart and born < chargeStart + CAMFIX_GAP then return end -- the charge finger itself
+		camPix += Vector2.new(input.Delta.X, input.Delta.Y)
+	end)
+	if LP.Character then watchChargeChar(LP.Character) end
+	camFixConns[#camFixConns+1] = LP.CharacterAdded:Connect(watchChargeChar)
 end
 
-local function getTiltAmount(root, hum)
-	if not root then return 0 end
-	local vel = root.AssemblyLinearVelocity
-	local flatVel = Vector3.new(vel.X, 0, vel.Z)
-	if flatVel.Magnitude < 2 then return 0 end -- standing / jitter
-	local look = root.CFrame.LookVector
-	local flatLook = Vector3.new(look.X, 0, look.Z)
-	if flatLook.Magnitude < 0.1 then return 0 end
-	flatLook = flatLook.Unit
-	local right = Vector3.new(flatLook.Z, 0, -flatLook.X)
-	return math.clamp(flatVel.Unit:Dot(right) * 1.6, -1, 1)
+-- ===================== DIRECTION ESP =====================
+-- Logged: the game publishes the tilt a player STARTS the jump with as the attribute
+-- Gameplay_TiltDirection (world-space, (0,1,0) = none). A tilt SWITCH is not published: the final
+-- tilt only exists inside the spike's Interact call at contact. So the solid line is the last known
+-- tilt, and the thin "range" lines show how far a switch could swing it either way.
+-- Spike direction ~ facing + tilt * TILT_BASE * Multiplier_TiltPower * side factor.
+-- FILL: TILT_BASE is the 0.3 the game's own tilt hack uses, tune it with "Direction ESP: Show Myself".
+local TILT_BASE = 0.3
+local TILT_PROFILES = {
+	rintaro = {left = 1.0, right = 0.6}, -- Sanju: leans left harder than right
+	kijo    = {left = 1.7, right = 1.6}, -- Kijo: much more tilt both ways
+}
+
+local function tiltProfile(player)
+	local s = string.lower(tostring(player:GetAttribute("Gameplay_Style") or ""))
+	for key, profile in pairs(TILT_PROFILES) do
+		if s:find(key, 1, true) then return profile end -- also catches Kijo2 etc.
+	end
+	return nil
+end
+
+local function makeBeam(width, transparency)
+	local a0 = Instance.new("Attachment"); a0.Parent = Workspace.Terrain
+	local a1 = Instance.new("Attachment"); a1.Parent = Workspace.Terrain
+	local beam = Instance.new("Beam")
+	beam.Attachment0 = a0; beam.Attachment1 = a1
+	beam.Width0 = width; beam.Width1 = width
+	beam.Transparency = NumberSequence.new(transparency)
+	beam.FaceCamera = true; beam.LightEmission = 0.4
+	beam.Parent = Workspace.Terrain
+	return {Beam = beam, A0 = a0, A1 = a1}
+end
+
+local function placeBeam(b, root, dir, color, visible)
+	b.Beam.Enabled = visible
+	if not visible then return end
+	b.Beam.Color = ColorSequence.new(color)
+	b.A0.WorldPosition = root.Position + dir * 0.7
+	b.A1.WorldPosition = root.Position + dir * 60
+end
+
+local function dropBeam(player)
+	local data = espBeams[player]
+	if data then
+		for _, b in pairs(data) do
+			pcall(function() b.Beam:Destroy(); b.A0:Destroy(); b.A1:Destroy() end)
+		end
+		espBeams[player] = nil
+	end
 end
 
 local function clearESP()
-	for _, data in pairs(espBeams) do
-		pcall(function()
-			if data.Beam then data.Beam:Destroy() end
-			if data.A0 then data.A0:Destroy() end
-			if data.A1 then data.A1:Destroy() end
-		end)
-	end
-	table.clear(espBeams)
+	for player in pairs(espBeams) do dropBeam(player) end
 end
 
 RunService.RenderStepped:Connect(function()
 	if not espEnabled then return end
 	for _, player in ipairs(Players:GetPlayers()) do
-		if player.Team == LP.Team then
-			if espBeams[player] then
-				pcall(function()
-					espBeams[player].Beam:Destroy()
-					espBeams[player].A0:Destroy()
-					espBeams[player].A1:Destroy()
-				end)
-				espBeams[player] = nil
-			end
-			continue
-		end
+		local skip
+		if player == LP then skip = not espSelf else skip = player.Team == LP.Team end
+		if skip then dropBeam(player); continue end
+
 		local char = player.Character
-		if char then
-			local hum = char:FindFirstChildOfClass("Humanoid")
-			local root = char:FindFirstChild("HumanoidRootPart") or char:FindFirstChild("UpperTorso")
-			if hum and hum.Health > 0 and root then
-				local data = espBeams[player]
-				if not data then
-					local a0 = Instance.new("Attachment"); a0.Parent = Workspace.Terrain
-					local a1 = Instance.new("Attachment"); a1.Parent = Workspace.Terrain
-					local beam = Instance.new("Beam")
-					beam.Attachment0=a0; beam.Attachment1=a1
-					beam.Width0=0.45; beam.Width1=0.45
-					beam.FaceCamera=true; beam.LightEmission=0.4
-					beam.Parent = Workspace.Terrain
-					data = {Beam=beam, A0=a0, A1=a1}; espBeams[player] = data
-				end
-				local look = root.CFrame.LookVector
-				local dir = Vector3.new(look.X,0,look.Z)
-				if dir.Magnitude < 0.05 then dir=Vector3.new(0,0,-1) else dir=dir.Unit end
-				local state = hum:GetState()
-				local inAir = state==Enum.HumanoidStateType.Jumping or state==Enum.HumanoidStateType.Freefall
-				local tilt = getTiltAmount(root, hum)
-				if usesTilt(player) and inAir and math.abs(tilt) > 0.22 then
-					local angle = math.rad(-tilt*13)
-					local cos,sin = math.cos(angle),math.sin(angle)
-					dir = Vector3.new(dir.X*cos-dir.Z*sin, 0, dir.X*sin+dir.Z*cos).Unit
-					data.Beam.Color = ColorSequence.new(Color3.fromRGB(0,140,255))
-				else
-					data.Beam.Color = ColorSequence.new(Color3.fromRGB(200,30,30))
-				end
-				data.A0.WorldPosition = root.Position + dir*0.7
-				data.A1.WorldPosition = root.Position + dir*60
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		local root = char and (char:FindFirstChild("HumanoidRootPart") or char:FindFirstChild("UpperTorso"))
+		if not (hum and hum.Health > 0 and root) then continue end
+
+		local data = espBeams[player]
+		if not data then
+			data = {main = makeBeam(0.45, 0), left = makeBeam(0.18, 0.45), right = makeBeam(0.18, 0.45)}
+			espBeams[player] = data
+		end
+
+		local look = root.CFrame.LookVector
+		local dir = Vector3.new(look.X,0,look.Z)
+		if dir.Magnitude < 0.05 then dir = Vector3.new(0,0,-1) else dir = dir.Unit end
+		local leftVec = Vector3.new(dir.Z, 0, -dir.X) -- their left
+		local state = hum:GetState()
+		local inAir = state == Enum.HumanoidStateType.Jumping or state == Enum.HumanoidStateType.Freefall
+
+		local color = player == LP and Color3.fromRGB(255,200,0) or Color3.fromRGB(200,30,30)
+		local profile = tiltProfile(player) -- nil = no tilt style, line stays straight
+		local power = tonumber(player:GetAttribute("Multiplier_TiltPower")) or 1
+		local tilt = player:GetAttribute("Gameplay_TiltDirection")
+		local mainDir = dir
+
+		if profile and typeof(tilt) == "Vector3" then
+			local tx, tz = tilt.X, tilt.Z
+			if math.sqrt(tx*tx + tz*tz) > 0.1 then
+				local side = tx * leftVec.X + tz * leftVec.Z -- > 0 = tilting to their left
+				local factor = side >= 0 and profile.left or profile.right
+				mainDir = (dir + Vector3.new(tx, 0, tz) * TILT_BASE * power * factor).Unit
+				color = Color3.fromRGB(0,140,255)
 			end
 		end
+
+		placeBeam(data.main, root, mainDir, color, true)
+
+		-- how far a last-second switch could swing it, sideways extremes only
+		local showRange = espRange and profile ~= nil and inAir
+		local lDir = profile and (dir + leftVec * TILT_BASE * power * profile.left).Unit or dir
+		local rDir = profile and (dir - leftVec * TILT_BASE * power * profile.right).Unit or dir
+		placeBeam(data.left, root, lDir, Color3.fromRGB(255,150,0), showRange)
+		placeBeam(data.right, root, rDir, Color3.fromRGB(255,150,0), showRange)
 	end
-	for player, data in pairs(espBeams) do
-		if not player.Parent then
-			pcall(function() data.Beam:Destroy(); data.A0:Destroy(); data.A1:Destroy() end)
-			espBeams[player] = nil
-		end
+	for player in pairs(espBeams) do
+		if not player.Parent then dropBeam(player) end
 	end
 end)
 
@@ -1055,6 +1284,13 @@ keep(MoveSection, "Toggle", {
 	end
 })
 keep(MoveSection, "Toggle", {
+	name = "Charge Camera Fix", value = camFixEnabled,
+	callback = function(v)
+		camFixEnabled = v
+		if v then startCamFix() else stopCamFix() end
+	end
+})
+keep(MoveSection, "Toggle", {
 	name = "Desync", value = asyncDesyncEnabled,
 	callback = function(v)
 		asyncDesyncEnabled = v
@@ -1081,6 +1317,14 @@ keep(EspSection, "Toggle", {
 keep(EspSection, "Toggle", {
 	name = "Direction ESP", value = espEnabled,
 	callback = function(v) espEnabled=v; if not v then clearESP() end end
+})
+keep(EspSection, "Toggle", {
+	name = "Direction ESP: Tilt Range", value = espRange,
+	callback = function(v) espRange = v end
+})
+keep(EspSection, "Toggle", {
+	name = "Direction ESP: Show Myself", value = espSelf,
+	callback = function(v) espSelf=v; if not v then dropBeam(LP) end end
 })
 
 -- ===== BALL CHANGER =====
@@ -1204,7 +1448,14 @@ keep(EffectSection, "Toggle", {
 	name = "Effect Changer", value = false,
 	callback = function(v)
 		effectEnabled = v
-		if v then setupEffectHook() else teardownEffectHook() end
+		if effectEnabled or ultraSkipEnabled then setupEffectHook() else teardownEffectHook() end
+	end
+})
+keep(EffectSection, "Toggle", {
+	name = "Skip Harmful Effects (Ultra)", value = ultraSkipEnabled,
+	callback = function(v)
+		ultraSkipEnabled = v
+		if effectEnabled or ultraSkipEnabled then setupEffectHook() else teardownEffectHook() end
 	end
 })
 
@@ -1237,6 +1488,8 @@ EffectSection:CreateButton({
 local function unload()
 	unloading = true
 	maxServeEnabled, maxSpikeEnabled, aimSetEnabled = false, false, false
+	ultraSkipEnabled = false; restoreUltra()
+	camFixEnabled = false; stopCamFix()
 	for _, c in ipairs(aimSetConns) do c:Disconnect() end
 	if aimSetBeat then aimSetBeat:Disconnect(); aimSetBeat = nil end
 	aimSetDir = nil
@@ -1253,6 +1506,7 @@ local function unload()
 	teardownJersey()
 	refreshAllBalls()
 	if facingConn then facingConn:Disconnect() end
+	if shiftStateConn then shiftStateConn:Disconnect() end
 	if desyncConn then desyncConn:Disconnect() end
 end
 G.JOSS_UNLOAD = unload
