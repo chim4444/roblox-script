@@ -61,6 +61,9 @@ local facingUntil = 0
 local faceTime    = 0.05
 local facingConn  = nil
 local shiftStateConn = nil
+-- Dash Cancel: the dash release is the StyleService.RF.RequestSpecialCallback call (spy log); jump right then
+local dashCancel = {enabled = false, delay = 0, firedAt = nil, beat = nil}
+local noAirTurnEnabled = false -- hold your take-off heading even with Roblox's own shift lock on
 
 local silentSpikeEnabled = false
 local silentSpikeGui     = nil
@@ -393,6 +396,9 @@ end
 
 -- ---- anti effect physics ----
 local LOCK_TIME  = 6
+-- effects that cut your walk speed; only these get the speed restore, so a Kazana charge's own slow stays
+local SPEED_HITS = {TimeStopperScoreEffect = true, TimeStopperEasterScoreEffect = true,
+	KrakenPullScoreEffect = true, LaughingScoreEffect = true}
 local TRIP_STATES = {
 	Enum.HumanoidStateType.FallingDown,
 	Enum.HumanoidStateType.Ragdoll,
@@ -438,7 +444,7 @@ local function setupAntiPhysics(char)
 
 	local safeCF, normalSpeed, tripping = root.CFrame, hum.WalkSpeed, false
 	local function locked() return os.clock() < lockUntil end
-	local jumpUntil, flingUntil, slowAt = 0, 0, 0
+	local jumpUntil, flingUntil, slowAt, speedGuardUntil = 0, 0, 0, 0
 
 	-- your own jumps go through the Jumping state, effect lifts don't
 	watchAnti(hum.StateChanged, function(_, new)
@@ -458,6 +464,7 @@ local function setupAntiPhysics(char)
 			name = effectSkin
 		end
 		if AFFECTS[name] then
+			if SPEED_HITS[name] then speedGuardUntil = os.clock() + 3.5 end
 			lockUntil = os.clock() + LOCK_TIME
 			setTripStates(false)
 			tripping = true
@@ -502,12 +509,13 @@ local function setupAntiPhysics(char)
 	watchAnti(RunService.Heartbeat, function(dt)
 		if not locked() then
 			if tripping then setTripStates(true); tripping = false end
-			safeCF, normalSpeed = root.CFrame, hum.WalkSpeed
+			safeCF = root.CFrame
+			if hum.WalkSpeed >= 16 then normalSpeed = hum.WalkSpeed end -- a charge's slow walk isn't "normal"
 			return
 		end
 		hum.PlatformStand = false
-		hum.AutoRotate = true
-		if hum.WalkSpeed < normalSpeed then hum.WalkSpeed = normalSpeed end
+		-- (AutoRotate is left alone on purpose: the game turns it off in the air, forcing it on let you turn)
+		if os.clock() < speedGuardUntil and hum.WalkSpeed < normalSpeed then hum.WalkSpeed = normalSpeed end
 
 		-- undo effect teleports only: too far for one frame, too near to be the game resetting you
 		local moved = (root.Position - safeCF.Position).Magnitude
@@ -801,6 +809,9 @@ local function setupMaxHook()
 		local args = {...}
 		if method == "InvokeServer" then
 			local name = tostring(self.Name)
+			if dashCancel.enabled and name == "RequestSpecialCallback" then
+				dashCancel.firedAt = os.clock() -- just a timestamp, the jump happens on Heartbeat
+			end
 			if maxServeEnabled and name == "Serve" then
 				if typeof(args[2]) == "number" then args[2] = 999 end
 				return maxHook(self, unpack(args))
@@ -830,6 +841,41 @@ local function setupMaxHook()
 	end))
 end
 
+-- ===================== DASH CANCEL =====================
+local function dashCancelJump()
+	local char = LP.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if not hum or hum.Health <= 0 then return end
+	if hum.FloorMaterial == Enum.Material.Air then return end -- already in the air, nothing to cancel
+	-- the game's own jump path first (it sends the Jump remotes), plain Humanoid jump as the fallback
+	local jumped = pcall(function()
+		require(ReplicatedStorage.Packages.Knit).GetController("GameController"):PerformJump()
+	end)
+	if not jumped then
+		hum.Jump = true
+		hum:ChangeState(Enum.HumanoidStateType.Jumping)
+	end
+end
+
+local function setDashCancel(on)
+	dashCancel.enabled = on
+	if on then
+		setupMaxHook() -- the shared namecall hook; defined below, called at runtime
+		if not dashCancel.beat then
+			dashCancel.beat = RunService.Heartbeat:Connect(function()
+				local t = dashCancel.firedAt
+				if t and os.clock() - t >= dashCancel.delay then
+					dashCancel.firedAt = nil
+					dashCancelJump()
+				end
+			end)
+		end
+	else
+		if dashCancel.beat then dashCancel.beat:Disconnect(); dashCancel.beat = nil end
+		dashCancel.firedAt = nil
+	end
+end
+
 local function setMaxServe(state) maxServeEnabled=state; if state then setupMaxHook() end end
 local function setMaxSpike(state) maxSpikeEnabled=state; if state then setupMaxHook() end end
 
@@ -853,7 +899,9 @@ local function setupDesync(char)
 end
 
 -- ===================== SHIFTLOCK =====================
--- Face the camera ONCE at take-off, then hold that heading until you land: no turning in the air.
+-- Auto Shiftlock: face the camera ONCE at take-off. No Air Turn: keep whatever heading you took off with
+-- (this also beats Roblox's own shift lock, which turns you mid-air). Either way the heading is held
+-- until you land: no turning in the air.
 local function setupShiftlock(char)
 	if facingConn then facingConn:Disconnect(); facingConn = nil end
 	if shiftStateConn then shiftStateConn:Disconnect(); shiftStateConn = nil end
@@ -870,7 +918,7 @@ local function setupShiftlock(char)
 	end
 
 	facingConn = RunService.RenderStepped:Connect(function()
-		if not shiftlockEnabled then
+		if not (shiftlockEnabled or noAirTurnEnabled) then
 			if lockDir then release() end
 			return
 		end
@@ -884,8 +932,8 @@ local function setupShiftlock(char)
 			release() -- landed (or anything grounded): turning is yours again
 			return
 		end
-		if shiftlockEnabled and new == Enum.HumanoidStateType.Jumping then
-			local look = Camera.CFrame.LookVector
+		if (shiftlockEnabled or noAirTurnEnabled) and new == Enum.HumanoidStateType.Jumping then
+			local look = shiftlockEnabled and Camera.CFrame.LookVector or root.CFrame.LookVector
 			local flat = Vector3.new(look.X, 0, look.Z)
 			if flat.Magnitude > 0.05 then
 				lockDir = flat.Unit
@@ -1284,6 +1332,20 @@ keep(MoveSection, "Toggle", {
 	end
 })
 keep(MoveSection, "Toggle", {
+	name = "Dash Cancel", value = dashCancel.enabled,
+	callback = function(v) setDashCancel(v) end
+})
+CreateTypedSlider(MoveSection, {
+	name = "Dash Cancel Delay", range = {0, 0.3}, value = dashCancel.delay, increment = 0.01, suffix = "s",
+}, function(v) dashCancel.delay = v end)
+keep(MoveSection, "Toggle", {
+	name = "No Air Turn", value = noAirTurnEnabled,
+	callback = function(v)
+		noAirTurnEnabled = v
+		if v and LP.Character then setupShiftlock(LP.Character) end
+	end
+})
+keep(MoveSection, "Toggle", {
 	name = "Charge Camera Fix", value = camFixEnabled,
 	callback = function(v)
 		camFixEnabled = v
@@ -1490,6 +1552,8 @@ local function unload()
 	maxServeEnabled, maxSpikeEnabled, aimSetEnabled = false, false, false
 	ultraSkipEnabled = false; restoreUltra()
 	camFixEnabled = false; stopCamFix()
+	setDashCancel(false)
+	noAirTurnEnabled = false
 	for _, c in ipairs(aimSetConns) do c:Disconnect() end
 	if aimSetBeat then aimSetBeat:Disconnect(); aimSetBeat = nil end
 	aimSetDir = nil
@@ -1523,7 +1587,7 @@ for _, f in ipairs(restoreToggles) do task.spawn(f) end
 -- Character added
 LP.CharacterAdded:Connect(function(char)
 	task.wait(0.35)
-	if shiftlockEnabled then setupShiftlock(char) end
+	if shiftlockEnabled or noAirTurnEnabled then setupShiftlock(char) end
 	if asyncDesyncEnabled then setupDesync(char) end
 	if antiPhysicsEnabled then setupAntiPhysics(char) end
 	if jerseyEnabled then setupJersey(char) end
